@@ -1,3 +1,4 @@
+import multer from 'multer';
 import { Router } from 'express';
 import { pool } from '../db.js';
 import { randomUUID } from 'node:crypto';
@@ -684,8 +685,41 @@ router.patch('/:id/decision', authenticateToken, verificarTecnicoSolicitudes, as
   }
 });
 
+// Maqueta: la captura se archiva en la base privada, fuera de /uploads.
+const recibirYape = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 3 * 1024 * 1024, files: 1, fields: 1, parts: 3, fieldSize: 32 }
+}).single('constancia');
+
+function leerPago(req, res, next) {
+  recibirYape(req, res, err => {
+    if (err) return res.status(400).json({ ok: false, message: 'Adjunta una imagen JPG o PNG de hasta 3 MB.' });
+    if (String(req.body?.metodo_pago || 'YAPE').toUpperCase() !== 'YAPE') {
+      if (req.file) return res.status(400).json({ ok:false, message:'La constancia corresponde solo a Yape.' });
+      return next();
+    }
+    const data = req.file?.buffer;
+    const png = data?.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' &&
+      data.subarray(12,16).toString() === 'IHDR' && data.subarray(-8).toString('hex') === '49454e44ae426082';
+    const jpg = data?.subarray(0,3).toString('hex') === 'ffd8ff' && data.subarray(-2).toString('hex') === 'ffd9';
+    if (!png && !jpg) return res.status(400).json({ok:false, message:'Adjunta una captura válida en JPG o PNG.'});
+    req.mimeYape = png ? 'image/png' : 'image/jpeg';
+    next();
+  });
+}
+
+router.get('/:id/constancia-yape', authenticateToken, async (req,res,next) => {
+  try {
+    const [[doc]] = await pool.execute(
+      `SELECT y.imagen, y.mime FROM constancias_yape y JOIN citas c ON c.id=y.cita_id
+       WHERE c.id=? AND c.cliente_id=?`, [req.params.id, req.user.sub]);
+    if (!doc) return res.status(404).json({ok:false,message:'Constancia no disponible.'});
+    res.set('Cache-Control','private, no-store').attachment(doc.mime === 'image/png' ? 'constancia.png' : 'constancia.jpg').send(doc.imagen);
+  } catch (err) { next(err); }
+});
+
 // Cliente acepta la cotización y confirma pago (YAPE / PLIN / TARJETA) -> pasa a ACEPTADA
-router.post('/:id/aceptar-cotizacion', authenticateToken, async (req, res, next) => {
+router.post('/:id/aceptar-cotizacion', authenticateToken, leerPago, async (req, res, next) => {
   const metodoPago = String(req.body?.metodo_pago || 'YAPE').toUpperCase();
   if (!['YAPE', 'PLIN', 'TARJETA'].includes(metodoPago)) {
     return res.status(400).json({ ok: false, message: 'Método de pago no válido.' });
@@ -729,6 +763,10 @@ router.post('/:id/aceptar-cotizacion', authenticateToken, async (req, res, next)
       [randomUUID(), req.params.id, req.user.sub]
     );
 
+    if (metodoPago === 'YAPE') {
+      await connection.execute('INSERT INTO constancias_yape (cita_id,mime,imagen) VALUES (?,?,?)',
+        [req.params.id, req.mimeYape, req.file.buffer]);
+    }
     await connection.commit();
     return res.json({
       ok: true,
@@ -860,9 +898,6 @@ router.post('/:id/completar', authenticateToken, verificarTecnicoSolicitudes, as
 
 router.post('/:id/calificar', authenticateToken, async (req, res, next) => {
   const { calificacion, comentario = '' } = req.body ?? {};
-  if (req.user.rol !== 'CLIENTE') {
-    return res.status(403).json({ ok: false, message: 'Solo el cliente puede calificar el servicio.' });
-  }
   if (!Number.isInteger(calificacion) || calificacion < 1 || calificacion > 5 ||
       typeof comentario !== 'string' || comentario.length > 1000) {
     return res.status(400).json({ ok: false, message: 'Elige de 1 a 5 estrellas y escribe hasta 1000 caracteres.' });
@@ -873,7 +908,10 @@ router.post('/:id/calificar', authenticateToken, async (req, res, next) => {
     connection = await pool.getConnection();
     await connection.beginTransaction();
     const [[cita]] = await connection.execute(
-      'SELECT id, estado, tecnico_id FROM citas WHERE id = ? AND cliente_id = ? FOR UPDATE',
+      `SELECT c.id, c.estado, c.tecnico_id
+       FROM citas c JOIN usuarios titular ON titular.id = c.cliente_id
+       WHERE c.id = ? AND c.cliente_id = ? AND c.tecnico_id <> c.cliente_id
+         AND titular.estado = 'ACTIVO' FOR UPDATE`,
       [req.params.id, req.user.sub]
     );
     if (!cita || cita.estado !== 'COMPLETADA') {
@@ -931,6 +969,8 @@ router.get('/:id', authenticateToken, async (req, res, next) => {
          c.inicia_en,
          c.termina_en,
          c.estado AS estado_reserva,
+         EXISTS(SELECT 1 FROM constancias_yape y WHERE y.cita_id=c.id) AS tiene_constancia,
+         (c.cliente_id = ? AND c.tecnico_id <> c.cliente_id AND titular.estado = 'ACTIVO') AS es_titular,
          c.precio_est_min,
          c.precio_est_max,
          c.precio_acordado,
@@ -944,11 +984,12 @@ router.get('/:id', authenticateToken, async (req, res, next) => {
        INNER JOIN incidencias i ON i.id = c.incidencia_id
        LEFT JOIN tipos_equipo te ON te.id = i.tipo_equipo_id
        LEFT JOIN categorias_problema cp ON cp.id = i.categoria_id
+       INNER JOIN usuarios titular ON titular.id = c.cliente_id
        INNER JOIN usuarios u_tec ON u_tec.id = c.tecnico_id
        INNER JOIN modalidades_servicio m ON m.id = c.modalidad_id
        WHERE c.id = ? AND (c.cliente_id = ? OR c.tecnico_id = ?)
        LIMIT 1`,
-      [req.params.id, userId, userId]
+      [userId, req.params.id, userId, userId]
     );
 
     if (!rows.length) {
@@ -982,7 +1023,8 @@ router.get('/:id', authenticateToken, async (req, res, next) => {
       ok: true,
       data: {
         ...cita,
-        puede_calificar: req.user.rol === 'CLIENTE' && cita.cliente_id === userId &&
+        tiene_constancia: Boolean(cita.tiene_constancia && cita.cliente_id === userId),
+        puede_calificar: Boolean(cita.es_titular) &&
           cita.estado_reserva === 'COMPLETADA' && cita.calificacion == null,
         estado: cita.estado_reserva,
         tecnico_correo: desbloqueado ? cita.tecnico_correo : null,

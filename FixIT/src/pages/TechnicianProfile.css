@@ -226,3 +226,13 @@
     width: 100%;
   }
 }
+.profile-card .certifications-list li, .fx-opiniones header {
+  display:flex; gap: 10px; align-items:center; justify-content:space-between; flex-wrap:wrap; overflow-wrap:anywhere;
+}
+.certifications-list small { color:#076448; background:#dcfce7; border-radius:20px; padding:4px 10px; font-weight:600; }
+.fx-opiniones article { border:1px solid #e0e7f0; padding:18px; margin-top:12px; border-radius:14px; background:white; color:#172b49; }
+.fx-opiniones time { color:#52627b; font-size:.83rem; }
+.fx-opiniones [role=img] { font-weight:600; font-size:.85rem; margin:6px 0; }
+.fx-opiniones [role=img] span { font-size:1.2rem; letter-spacing:2px; color:#b86800; }
+.fx-opiniones article p { margin:6px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.fx-opiniones button { background:#eff6ff; border:0; border-radius:10px; color:#174ab1; padding:10px 16px; margin-top:14px; cursor:pointer; font-weight:600; }

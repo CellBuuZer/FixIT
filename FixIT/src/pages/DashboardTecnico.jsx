@@ -684,7 +684,7 @@ function DashboardTecnico() {
                                 <div className="form-grid-2">
                                     <div>
                                         <label className="form-label">Nombre del Documento</label>
-                                        <input type="text" placeholder="Ej: Certificado Policial / Título ISIL" value={certData.nombre} onChange={(e) => setCertData(prev => ({ ...prev, nombre: e.target.value }))} className="form-input" required />
+                                        <input type="text" placeholder="Ej: Certificado Policial / Título ISIL" maxLength={160} value={certData.nombre} onChange={(e) => setCertData(prev => ({ ...prev, nombre: e.target.value }))} className="form-input" required />
                                     </div>
                                     <div>
                                         <label className="form-label">Tipo de Documento</label>
@@ -709,7 +709,7 @@ function DashboardTecnico() {
                                 <ul className="cert-list">
                                     {perfil.certificaciones.map((cert, idx) => (
                                         <li key={idx} className="cert-list-item">
-                                            📁 <strong>{cert.tipo}</strong> — {cert.estado === 'APROBADO' ? '✅ Verificado por Admin' : '⏳ En revisión'}
+                                            <strong>{cert.nombre || cert.tipo}</strong> ({cert.tipo}) — {cert.estado === 'APROBADO' ? '✅ Verificado por Admin' : cert.estado === 'RECHAZADO' ? 'Rechazado' : '⏳ En revisión'}
                                         </li>
                                     ))}
                                 </ul>

@@ -132,6 +132,9 @@ export async function obtenerTecnicos(filtros = {}) {
 
 // Panel de moderación: todos los permisos se verifican también en el servidor.
 export const adminApi = {
+  nombreCertificado: (id, nombre, version) => peticionApi(`/admin/certificados/${encodeURIComponent(id)}/nombre`, {
+    method: 'PATCH', body: JSON.stringify({ nombre, version })
+  }),
   certificados: () => peticionApi('/admin/certificados'),
   detalleTecnico: id => peticionApi(`/admin/tecnicos/${encodeURIComponent(id)}`),
   decidirCertificado: (id, estado, version) => peticionApi(`/admin/certificados/${encodeURIComponent(id)}`, { method:'PATCH', body:JSON.stringify({estado,version}) }),

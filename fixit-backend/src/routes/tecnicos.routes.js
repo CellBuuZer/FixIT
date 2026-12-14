@@ -8,6 +8,13 @@ import { authenticateToken } from '../middleware/auth.js';
 
 const router = express.Router();
 
+const resumenOpiniones = `LEFT JOIN (
+  SELECT r.tecnico_id, ROUND(AVG(r.calificacion),2) AS media, COUNT(*) AS total
+  FROM reseñas r JOIN citas c ON c.id=r.cita_id AND c.tecnico_id=r.tecnico_id
+  WHERE c.estado='COMPLETADA' AND r.calificacion BETWEEN 1 AND 5
+  GROUP BY r.tecnico_id
+) valoraciones ON valoraciones.tecnico_id=u.id`;
+
 // ==========================================
 // CONFIGURACIÓN DE MULTER PARA AVATAR
 // ==========================================
@@ -99,9 +106,9 @@ router.get('/', async (req, res, next) => {
       u.id, u.nombre_completo AS nombre, u.telefono,
       p.biografia, p.anios_experiencia, p.estado_verificacion,
       p.avatar_url, p.tarifa_hora_min, p.tarifa_hora_max,
-      p.calificacion_prom AS calificacion, p.nro_reseñas AS resenas, p.acepta_reservas
+      COALESCE(valoraciones.media,0) AS calificacion, COALESCE(valoraciones.total,0) AS resenas, p.acepta_reservas
     `;
-    let joinClauses = `INNER JOIN perfiles_tecnico p ON p.usuario_id = u.id`;
+    let joinClauses = `INNER JOIN perfiles_tecnico p ON p.usuario_id = u.id ${resumenOpiniones}`;
     let whereClauses = [`u.rol = 'TECNICO'`, `u.estado = 'ACTIVO'`, `p.estado_verificacion = 'VERIFICADO'`];
     const queryParams = [];
 
@@ -136,7 +143,7 @@ router.get('/', async (req, res, next) => {
     }
 
     // Ordenamiento final
-    queryStr += ` ORDER BY p.calificacion_prom DESC, p.nro_reseñas DESC`;
+    queryStr += ` ORDER BY calificacion DESC, resenas DESC`;
 
     const [tecnicos] = await pool.query(queryStr, queryParams);
 
@@ -225,10 +232,10 @@ router.get('/me', authenticateToken, async (req, res, next) => {
         u.id, u.nombre_completo AS nombre, u.correo, u.telefono, u.tipo_documento, u.nro_documento, u.estado,
         p.biografia, p.anios_experiencia, p.estado_verificacion,
         p.avatar_url, p.tarifa_hora_min, p.tarifa_hora_max,
-        p.calificacion_prom AS calificacion, p.nro_reseñas AS resenas, p.acepta_reservas,
+        COALESCE(valoraciones.media,0) AS calificacion, COALESCE(valoraciones.total,0) AS resenas, p.acepta_reservas,
         d.distrito_id, d.calle, d.referencia, d.latitud, d.longitud
       FROM usuarios u
-      INNER JOIN perfiles_tecnico p ON p.usuario_id = u.id
+      INNER JOIN perfiles_tecnico p ON p.usuario_id = u.id ${resumenOpiniones}
       LEFT JOIN direcciones d ON d.usuario_id = u.id AND d.es_principal = 1
       WHERE u.id = ? AND u.rol = 'TECNICO'
     `, [userId]);
@@ -240,7 +247,7 @@ router.get('/me', authenticateToken, async (req, res, next) => {
     const tecnico = tecnicos[0];
 
     const [certificaciones] = await pool.query(`
-      SELECT id, tipo, url_archivo AS archivo_url, estado, creado_en
+      SELECT id, tipo, nombre, url_archivo AS archivo_url, estado, creado_en
       FROM documentos_tecnico
       WHERE tecnico_id = ?
     `, [userId]);
@@ -395,6 +402,11 @@ router.post('/me/certificaciones', authenticateToken, uploadCert.single('archivo
     }
 
     const { tipo } = req.body;
+    const nombre = typeof req.body.nombre === 'string' ? req.body.nombre.trim() : '';
+    if (!['TITULO', 'EXPERIENCIA', 'ANTECEDENTES'].includes(tipo) || !nombre || nombre.length > 160) {
+      if (req.file) await fs.promises.unlink(req.file.path).catch(() => {});
+      return res.status(400).json({ success: false, message: 'Indica un tipo y un nombre válido de hasta 160 caracteres.' });
+    }
 
     if (!req.file) {
       return res.status(400).json({ success: false, message: 'Debe adjuntar un archivo válido.' });
@@ -420,8 +432,8 @@ router.post('/me/certificaciones', authenticateToken, uploadCert.single('archivo
           fs.unlinkSync(rutaAntigua);
         }
         await pool.query(
-          `UPDATE documentos_tecnico SET tipo = ?, url_archivo = ?, estado = 'PENDIENTE' WHERE id = ?`,
-          [tipo, archivoUrl, antecedenteExistente.id]
+          `UPDATE documentos_tecnico SET tipo = ?, nombre = ?, url_archivo = ?, estado = 'PENDIENTE' WHERE id = ?`,
+          [tipo, nombre, archivoUrl, antecedenteExistente.id]
         );
         return res.json({ success: true, message: 'Certificado de antecedentes actualizado correctamente.' });
       }
@@ -429,8 +441,8 @@ router.post('/me/certificaciones', authenticateToken, uploadCert.single('archivo
 
     const docId = crypto.randomUUID();
     await pool.query(
-      `INSERT INTO documentos_tecnico (id, tecnico_id, tipo, url_archivo, estado) VALUES (?, ?, ?, ?, 'PENDIENTE')`,
-      [docId, userId, tipo, archivoUrl]
+      `INSERT INTO documentos_tecnico (id, tecnico_id, tipo, nombre, url_archivo, estado) VALUES (?, ?, ?, ?, ?, 'PENDIENTE')`,
+      [docId, userId, tipo, nombre, archivoUrl]
     );
 
     return res.json({ success: true, message: 'Documento subido exitosamente y pendiente de revisión.' });
@@ -467,7 +479,9 @@ router.get('/:id', async (req, res, next) => {
     `, [id]);
 
     const [certificaciones] = await pool.query(`
-      SELECT id, tipo, url_archivo AS archivo_url, estado FROM documentos_tecnico WHERE tecnico_id = ?
+      SELECT id, tipo, nombre, estado FROM documentos_tecnico
+      WHERE tecnico_id = ? AND estado = 'APROBADO' AND tipo <> 'ANTECEDENTES'
+      ORDER BY creado_en DESC
     `, [id]);
 
     const [zonasAtencion] = await pool.query(`
@@ -485,10 +499,19 @@ router.get('/:id', async (req, res, next) => {
       WHERE tm.tecnico_id = ?
     `, [id]);
 
+    // Nunca enviar datos de la cuenta del cliente ni la referencia de su reserva al perfil público.
+    const [opiniones] = await pool.execute(
+      `SELECT r.calificacion, r.comentario, DATE_FORMAT(r.creado_en, '%Y-%m-%d') AS fecha
+       FROM reseñas r JOIN citas c ON c.id=r.cita_id AND c.tecnico_id=r.tecnico_id
+       WHERE r.tecnico_id = ? AND c.estado='COMPLETADA' AND r.calificacion BETWEEN 1 AND 5
+       ORDER BY r.creado_en DESC, r.id DESC`, [id]
+    );
+
     const resultado = {
       ...tecnico,
-      calificacion: Number(tecnico.calificacion),
-      resenas: Number(tecnico.resenas),
+      opiniones,
+      calificacion: opiniones.length ? Number((opiniones.reduce((sum, o) => sum + o.calificacion, 0) / opiniones.length).toFixed(2)) : 0,
+      resenas: opiniones.length,
       especialidades: especialidades.map(e => e.nombre),
       certificaciones: certificaciones,
       zonas_atencion: zonasAtencion,

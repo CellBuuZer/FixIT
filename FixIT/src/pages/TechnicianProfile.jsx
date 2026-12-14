@@ -1,3 +1,4 @@
+import Opiniones from '../components/Opiniones'
 import { useState, useEffect } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import './TechnicianProfile.css'
@@ -143,7 +144,7 @@ function TechnicianProfile() {
               {tecnico.especialidades?.join(' - ') || 'Especialista Técnico'}
             </div>
             <div className="profile-location">
-              📍 Zonas de atención: {textoZonas ? textoZonas : <span style={{ color: '#ef4444' }}>No se detectaron zonas en el objeto JSON (ver consola F12)</span>}
+              📍 Zonas de atención: {textoZonas ? textoZonas : <span style={{ color: '#ef4444' }}>Sin zonas registradas</span>}
             </div>
           </div>
         </div>
@@ -177,9 +178,10 @@ function TechnicianProfile() {
             <h3>Certificaciones y Estudios</h3>
             {certificacionesAprobadas.length > 0 ? (
               <ul className="certifications-list">
-                {certificacionesAprobadas.map((cert, index) => (
-                  <li key={index} style={{ padding: '8px 0', borderBottom: '1px solid #f3f4f6' }}>
-                    🎓 {cert.nombre || cert.titulo} ✅
+                {certificacionesAprobadas.map(cert => (
+                  <li key={cert.id}>
+                    <strong>{cert.nombre || cert.titulo || ({ TITULO: 'Diploma o título técnico', EXPERIENCIA: 'Constancia de trabajo' }[cert.tipo] || cert.tipo)}</strong>
+                    <small>✓ Verificado</small>
                   </li>
                 ))}
               </ul>
@@ -189,6 +191,7 @@ function TechnicianProfile() {
               </p>
             )}
           </div>
+          <Opiniones key={id} opiniones={tecnico.opiniones || []} />
         </div>
 
         <hr className="profile-divider" />

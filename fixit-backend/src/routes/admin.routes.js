@@ -78,7 +78,7 @@ const documentData = ({ url_archivo, ...row }) => ({ ...row, version: documentVe
 
 router.get('/certificados', async (_req, res, next) => {
   try {
-    const [rows] = await pool.query(`SELECT d.id, d.tecnico_id, d.tipo, d.estado, d.creado_en, d.url_archivo,
+    const [rows] = await pool.query(`SELECT d.id, d.tecnico_id, d.tipo, d.nombre, d.estado, d.creado_en, d.url_archivo,
       u.nombre_completo, u.correo FROM documentos_tecnico d JOIN usuarios u ON u.id = d.tecnico_id
       WHERE u.rol = 'TECNICO' ORDER BY (d.estado = 'PENDIENTE') DESC, d.creado_en DESC`);
     res.json({ ok: true, data: rows.map(documentData) });
@@ -116,6 +116,21 @@ router.get('/certificados/:id/archivo', async (req, res, next) => {
     res.download(path.join(process.cwd(), 'uploads', 'certificados', match[1]), match[1], err => {
       if (err && !res.headersSent) next(err);
     });
+  } catch (err) { next(err); }
+});
+
+router.patch('/certificados/:id/nombre', async (req, res, next) => {
+  const nombre = typeof req.body?.nombre === 'string' ? req.body.nombre.trim() : '';
+  if (!validId(req.params.id) || !nombre || nombre.length > 160 || !/^[a-f0-9]{64}$/.test(req.body.version)) {
+    return invalid(res, 'Ingresa un nombre de hasta 160 caracteres.');
+  }
+  try {
+    const [result] = await pool.execute(
+      'UPDATE documentos_tecnico SET nombre=? WHERE id=? AND SHA2(url_archivo,256)=?',
+      [nombre, req.params.id, req.body.version]
+    );
+    if (!result.affectedRows) return res.status(409).json({ok:false,message:'Actualiza los documentos y vuelve a intentarlo.'});
+    res.json({ok:true});
   } catch (err) { next(err); }
 });
 

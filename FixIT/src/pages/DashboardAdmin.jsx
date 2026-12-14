@@ -69,6 +69,21 @@ export default function DashboardAdmin() {
     }
   }
 
+  async function renameDoc(doc) {
+    const nombre = window.prompt('Nombre del certificado (máximo 160 caracteres)', doc.nombre || '')?.trim()
+    if (!nombre || nombre === doc.nombre) return
+    setBusy(true)
+    try {
+      await adminApi.nombreCertificado(doc.id, nombre, doc.version)
+      await refreshDocs()
+      setNotice({ type: 'success', text: 'Nombre actualizado.' })
+    } catch (err) {
+      setNotice({ type: 'error', text: err.message })
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function decideDoc(doc, estado) {
     if (!window.confirm(`¿${estado === 'APROBADO' ? 'Aprobar' : 'Rechazar'} este documento?`)) return;
     setBusy(true);
@@ -367,7 +382,7 @@ export default function DashboardAdmin() {
                 </button>
               ))}
             </div>
-            <DocumentTable docs={visibleDocs} busy={busy} download={downloadDoc} decide={decideDoc} openDetail={openDetail} />
+            <DocumentTable rename={renameDoc} docs={visibleDocs} busy={busy} download={downloadDoc} decide={decideDoc} openDetail={openDetail} />
           </section>
         )}
 
@@ -411,7 +426,7 @@ export default function DashboardAdmin() {
               <h3>Biografía</h3>
               <p className="adm-tech-bio">{detail.biografia || 'Sin biografía registrada.'}</p>
               <h3>Certificados y antecedentes</h3>
-              <DocumentTable docs={docs.filter(d => d.tecnico_id === detail.id)} busy={busy} download={downloadDoc} decide={decideDoc} />
+              <DocumentTable rename={renameDoc} docs={docs.filter(d => d.tecnico_id === detail.id)} busy={busy} download={downloadDoc} decide={decideDoc} />
             </section>
           </div>
         )}
@@ -738,7 +753,7 @@ function OptionEditor({ option, question, questions, categories, busy, save }) {
   );
 }
 
-function DocumentTable({ docs, busy, download, decide, openDetail }) {
+function DocumentTable({ rename, docs, busy, download, decide, openDetail }) {
   return (
     <div className="adm-table-wrap">
       <table>
@@ -754,7 +769,11 @@ function DocumentTable({ docs, busy, download, decide, openDetail }) {
                   <small>{d.correo}</small>
                 </td>
               )}
-              <td><strong>{d.tipo}</strong></td>
+              <td style={{ overflowWrap: 'anywhere' }}>
+                <strong>{d.nombre || d.tipo}</strong>
+                {d.nombre && <small>{d.tipo}</small>}
+                <button className="adm-btn" disabled={busy} onClick={() => rename(d)}>{d.nombre ? 'Editar nombre' : 'Añadir nombre'}</button>
+              </td>
               <td><span className={`adm-status ${d.estado?.toLowerCase()}`}>{d.estado}</span></td>
               <td>{shortDate(d.creado_en)}</td>
               <td className="adm-actions">

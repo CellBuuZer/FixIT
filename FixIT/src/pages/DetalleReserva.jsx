@@ -1,3 +1,4 @@
+import { PagoYape, ConstanciaYape } from '../components/Yape'
 import { ResultadoServicio } from '../components/Servicio'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
@@ -100,15 +101,18 @@ function DetalleReserva() {
       setMensajeExito('')
       setError('')
       const token = localStorage.getItem('fixit_token')
+      const esYape = metodoPago === 'YAPE'
+      const datos = new FormData(e.currentTarget)
+      datos.set('metodo_pago', metodoPago)
       const resp = await fetch(
         `${RAW_API_URL}/citas/${encodeURIComponent(reserva.id)}/aceptar-cotizacion`,
         {
           method: 'POST',
           headers: {
-            'Content-Type': 'application/json',
+            ...(!esYape && { 'Content-Type': 'application/json' }),
             Authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify({ metodo_pago: metodoPago }),
+          body: esYape ? datos : JSON.stringify({ metodo_pago: metodoPago }),
         }
       )
       const json = await resp.json()
@@ -118,7 +122,7 @@ function DetalleReserva() {
       setComprobante(json.data)
       await refrescarDetalle()
       setMensajeExito(
-        'Cotización aceptada y pago confirmado. La reserva quedó ACEPTADA y los datos del técnico están desbloqueados.'
+        'Cotización aceptada. El pago es simulado y los datos del técnico ya están disponibles.'
       )
     } catch (err) {
       setError(err.message || 'No se pudo confirmar el pago de la cotización.')
@@ -255,7 +259,7 @@ function DetalleReserva() {
           {mensajeExito && <span>✓ {mensajeExito}</span>}
           {comprobante && (
             <span style={{ fontSize: '0.92rem' }}>
-              <strong>Comprobante simulado:</strong> Operación #{comprobante.codigo_operacion} · Método: {comprobante.metodo_pago} · Monto pagado: <strong>S/ {Number(comprobante.precio_acordado).toFixed(2)}</strong>
+              <strong>Comprobante simulado:</strong> Operación #{comprobante.codigo_operacion} · Método: {comprobante.metodo_pago} · Monto simulado: <strong>S/ {Number(comprobante.precio_acordado).toFixed(2)}</strong>
             </span>
           )}
         </div>
@@ -340,10 +344,12 @@ function DetalleReserva() {
             )}
           </article>
 
+          {reserva.tiene_constancia && <ConstanciaYape api={RAW_API_URL} id={reserva.id} />}
+
           {estadoActual === 'COTIZADA' && (
             <article style={{ ...cardStyle, borderColor: '#93c5fd', background: '#f8fbff' }}>
               <h3 style={{ margin: '0 0 0.5rem', fontSize: '1.08rem', color: '#1e3a8a' }}>
-                Revisar cotización y confirmar pago
+                Revisar cotización y simular pago
               </h3>
               <p style={{ margin: '0 0 0.9rem', color: '#374151', fontSize: '0.95rem' }}>
                 El técnico ha cotizado el servicio en <strong>S/ {montoFinal.toFixed(2)}</strong>. Puedes aceptar y pagar con tu método preferido o rechazar la cotización si no estás de acuerdo:
@@ -369,7 +375,7 @@ function DetalleReserva() {
                     >
                       <input
                         type="radio"
-                        name="metodoPago"
+                        name="metodo_pago" disabled={ocupado}
                         value={val}
                         checked={metodoPago === val}
                         onChange={() => setMetodoPago(val)}
@@ -379,6 +385,7 @@ function DetalleReserva() {
                   ))}
                 </div>
 
+                {metodoPago === 'YAPE' && <PagoYape key={reserva.id} monto={montoFinal} ocupado={ocupado} />}
                 <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center' }}>
                   <button
                     type="submit"
@@ -387,7 +394,7 @@ function DetalleReserva() {
                   >
                     {confirmandoPago
                       ? 'Procesando pago...'
-                      : `Aceptar cotización y pagar S/ ${montoFinal.toFixed(2)}`}
+                      : `Aceptar y simular pago de S/ ${montoFinal.toFixed(2)}`}
                   </button>
 
                   <button

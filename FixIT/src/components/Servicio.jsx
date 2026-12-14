@@ -80,9 +80,9 @@ export function ResultadoServicio({ cita, actualizar }) {
               </label>
             ))}
           </fieldset>
-          <label>Comentario opcional
+          <label>Comentario público (opcional)
             <textarea rows={3} maxLength={1000} value={comentario} disabled={enviando}
-              placeholder="Cuéntale al técnico cómo fue tu experiencia." onChange={e => escribir(e.target.value)} />
+              placeholder="Tu opinión aparecerá sin tu nombre. Evita incluir datos personales." onChange={e => escribir(e.target.value)} />
           </label>
           {error && <p role="alert">{error}</p>}
           <button className="fx-enviar" disabled={!nota || enviando}>{enviando ? 'Enviando…' : 'Enviar calificación'}</button>
