@@ -3,13 +3,6 @@ import bcrypt from 'bcryptjs';
 import { randomUUID } from 'node:crypto';
 import { pool } from '../db.js';
 
-// Este script crea usuarios de DEMOSTRACIÓN con contraseña conocida.
-// Se bloquea en producción salvo que se permita de forma explícita.
-if (process.env.NODE_ENV === 'production' && process.env.ALLOW_DEMO_SEED !== 'true') {
-  console.error('Bloqueado: no ejecutes el seed de demostración en producción (ALLOW_DEMO_SEED=true para forzarlo).');
-  process.exit(1);
-}
-
 const tecnicos = [
   {
     nombre: 'Juan Pérez',

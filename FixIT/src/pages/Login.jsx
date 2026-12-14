@@ -32,6 +32,9 @@ function Login() {
       const token = resultado?.data?.token || resultado?.token
       const user = resultado?.data?.user || resultado?.user || resultado?.usuario
       if (!token || !user) throw new Error('La respuesta del servidor no tiene el formato de token esperado.')
+      if (role === 'ADMIN' && !['ADMIN', 'MODERADOR'].includes(user.rol)) {
+        throw new Error('Tu cuenta tiene el rol ' + user.rol + '. El panel requiere ADMIN o MODERADOR.')
+      }
       localStorage.setItem('fixit_token', token)
       localStorage.setItem('fixit_user', JSON.stringify(user))
       try { if (remember) localStorage.setItem('fixit_remembered_email', correo); else localStorage.removeItem('fixit_remembered_email') } catch { /* memoria de correo opcional */ }

@@ -26,7 +26,7 @@ const storage = multer.diskStorage({
 
 // Filtro para aceptar solo imágenes
 const fileFilter = (req, file, cb) => {
-  if (file.mimetype.startsWith('image/') && file.mimetype !== 'image/svg+xml') {
+  if (file.mimetype.startsWith('image/')) {
     cb(null, true);
   } else {
     cb(new Error('El archivo no es una imagen válida.'), false);
@@ -190,6 +190,87 @@ router.get('/:id', authenticateToken, async (req, res, next) => {
     return res.json({ success: true, data: incidenciaData });
   } catch (error) {
     next(error);
+  }
+});
+
+// Eliminar físicamente una incidencia del cliente solo si no tiene citas asociadas
+router.delete('/:id', authenticateToken, async (req, res, next) => {
+  let connection;
+
+  try {
+    const incidenciaId = req.params.id;
+    const clienteId = req.user.sub;
+
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+
+    const [incidencias] = await connection.query(
+      `SELECT id FROM incidencias WHERE id = ? AND cliente_id = ? LIMIT 1`,
+      [incidenciaId, clienteId]
+    );
+
+    if (incidencias.length === 0) {
+      await connection.rollback();
+      return res.status(404).json({ success: false, message: 'Incidencia no encontrada.' });
+    }
+
+    // Solo permitir borrado físico si no tiene ninguna cita registrada
+    const [citasAsociadas] = await connection.query(
+      `SELECT id FROM citas WHERE incidencia_id = ? LIMIT 1`,
+      [incidenciaId]
+    );
+
+    if (citasAsociadas.length > 0) {
+      await connection.rollback();
+      return res.status(409).json({
+        success: false,
+        message: 'No puedes eliminar una incidencia que ya tiene una cita registrada.',
+      });
+    }
+
+    // Obtener rutas de fotos antes de borrar los registros
+    const [fotos] = await connection.query(
+      `SELECT url_archivo FROM adjuntos_incidencia WHERE incidencia_id = ?`,
+      [incidenciaId]
+    );
+
+    await connection.query(
+      `DELETE FROM adjuntos_incidencia WHERE incidencia_id = ?`,
+      [incidenciaId]
+    );
+
+    await connection.query(
+      `DELETE FROM incidencias WHERE id = ? AND cliente_id = ?`,
+      [incidenciaId, clienteId]
+    );
+
+    await connection.commit();
+
+    // Intentar borrar archivos locales si están en uploads/incidencias
+    for (const foto of fotos) {
+      if (foto.url_archivo) {
+        const rutaNormalizada = path.normalize(foto.url_archivo);
+        if (rutaNormalizada.startsWith(path.normalize('uploads/incidencias'))) {
+          fs.promises.unlink(rutaNormalizada).catch(() => {});
+        }
+      }
+    }
+
+    return res.json({
+      success: true,
+      message: 'Incidencia eliminada correctamente.',
+    });
+  } catch (error) {
+    if (connection) {
+      try {
+        await connection.rollback();
+      } catch (rollbackError) {
+        console.error('Error al revertir eliminación de incidencia:', rollbackError);
+      }
+    }
+    next(error);
+  } finally {
+    if (connection) connection.release();
   }
 });
 

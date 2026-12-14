@@ -93,49 +93,61 @@ export default function DashboardAdmin() {
     }
   }
 
+  const [accessError, setAccessError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+
   const refresh = useCallback(async () => {
-    const [a, b, c, d, e, f] = await Promise.all([
-      adminApi.resumen(),
-      adminApi.solicitudes(),
-      adminApi.usuarios(),
-      adminApi.triaje(),
-      adminApi.categorias(),
-      adminApi.tiposEquipo().catch(() => defaultDeviceTypes)
-    ]);
-    setSummary(a);
-    setRequests(b);
-    setPeople(c);
-    setQuestions(d);
-    setCategories(e);
-    if (Array.isArray(f) && f.length > 0) setDeviceTypes(f);
+    const sections = [
+      ['Resumen', adminApi.resumen, setSummary],
+      ['Solicitudes', adminApi.solicitudes, setRequests],
+      ['Usuarios', adminApi.usuarios, setPeople],
+      ['Triaje', adminApi.triaje, setQuestions],
+      ['Categorías', adminApi.categorias, setCategories],
+      ['Tipos de equipo', adminApi.tiposEquipo, data => {
+        if (Array.isArray(data) && data.length) setDeviceTypes(data);
+      }]
+    ];
+    const results = await Promise.allSettled(sections.map(([, load]) => load()));
+    const errors = [];
+    results.forEach((result, i) => {
+      const [label, , update] = sections[i];
+      if (result.status === 'fulfilled') update(result.value);
+      else errors.push(label + ' (' + (result.reason.status || 'red') + ')');
+    });
+    setLoadError(errors.join(', '));
   }, []);
 
   useEffect(() => {
     let mounted = true;
+    const token = localStorage.getItem('fixit_token');
     (async () => {
       try {
+        if (!token) throw new Error('Inicia sesión para acceder a administración.');
         const u = await obtenerUsuarioActual();
         if (!mounted) return;
         if (!['ADMIN', 'MODERADOR'].includes(u.rol) || u.estado !== 'ACTIVO') {
-          navigate('/dashboard-cliente', { replace: true });
+          setAccessError('Se requiere una cuenta activa con rol ADMIN o MODERADOR.');
           return;
         }
         setUser(u);
         await Promise.all([refresh(), refreshDocs()]);
-      } catch {
-        if (mounted) {
+      } catch (err) {
+        if (!mounted) return;
+        if (err.status === 401 && localStorage.getItem('fixit_token') === token) {
           localStorage.removeItem('fixit_token');
           localStorage.removeItem('fixit_user');
-          navigate('/login', { replace: true });
+          setAccessError('Tu sesión venció. Vuelve a iniciar sesión.');
+        } else {
+          setAccessError(token ? 'No se pudo verificar la cuenta en /users/me (' +
+            (err.status || 'sin conexión') + '). Revisa el backend y vuelve a intentarlo.' : err.message);
         }
       } finally {
         if (mounted) setChecking(false);
       }
     })();
-    return () => {
-      mounted = false;
-    };
-  }, [navigate, refresh, refreshDocs]);
+    return () => { mounted = false; };
+  }, [attempt, refresh, refreshDocs]);
 
   async function action(task, success = 'Cambios guardados correctamente.') {
     setBusy(true);
@@ -160,7 +172,13 @@ export default function DashboardAdmin() {
   };
 
   if (checking) return <div className="adm-loading">Verificando acceso de administración…</div>;
-  if (!user) return null;
+  if (!user) return (
+    <div className="adm-loading" style={{ flexDirection: 'column', gap: 16 }}>
+      <p role="alert">{accessError}</p>
+      <button className="adm-btn" onClick={() => { setChecking(true); setAttempt(n => n + 1); }}>Reintentar</button>
+      <button className="adm-btn" onClick={logout}>Volver al inicio de sesión</button>
+    </div>
+  );
 
   const matches = people.filter(p => `${p.nombre_completo} ${p.correo}`.toLowerCase().includes(query.toLowerCase()));
   const pendingDocs = docs.filter(d => d.estado === 'PENDIENTE');
@@ -221,6 +239,13 @@ export default function DashboardAdmin() {
           <div role="alert" className={`adm-alert ${notice.type}`}>
             {notice.text}
             <button aria-label="Cerrar aviso" onClick={() => setNotice(null)}>×</button>
+          </div>
+        )}
+
+        {loadError && (
+          <div className="adm-alert error" role="alert">
+            No se pudieron actualizar estas secciones y sus datos pueden estar incompletos. {loadError}
+            <button onClick={refresh}>Reintentar</button>
           </div>
         )}
 

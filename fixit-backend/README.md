@@ -6,7 +6,7 @@ Backend inicial de FixIT enfocado en usuarios y autenticación.
 
 - Node.js 20+
 - MySQL 8+
-- Base de datos creada importando `DB/fixit.sql`
+- Base de datos creada con `FixIT_MySQL.sql`
 
 ## 1. Instalar dependencias
 
@@ -27,11 +27,8 @@ DB_USER=root
 DB_PASSWORD=TU_PASSWORD_MYSQL
 JWT_SECRET=UNA_CLAVE_LARGA_Y_ALEATORIA
 JWT_EXPIRES_IN=2h
-FRONTEND_URL=http://localhost:5173
+CORS_ORIGIN=http://localhost:5173
 ```
-
-Consulta `.env.example` para ver todas las variables (TLS de la BD, proxy, límite de intentos...).
-Para desplegar frontend y backend como una sola app, consulta `DEPLOY.md` en la raíz del proyecto.
 
 ## 3. Ejecutar
 

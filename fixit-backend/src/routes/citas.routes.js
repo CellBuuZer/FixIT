@@ -478,6 +478,7 @@ router.get('/mis-reservas', authenticateToken, async (req, res, next) => {
     const [reservas] = await pool.execute(
       `SELECT
          c.id,
+         r.calificacion,
          c.incidencia_id,
          i.descripcion AS incidencia_descripcion,
          c.tecnico_id,
@@ -489,8 +490,10 @@ router.get('/mis-reservas', authenticateToken, async (req, res, next) => {
          c.estado,
          c.precio_est_min,
          c.precio_est_max,
+         c.precio_acordado,
          c.creado_en
        FROM citas c
+       LEFT JOIN reseñas r ON r.cita_id = c.id
        INNER JOIN incidencias i
          ON i.id = c.incidencia_id
        INNER JOIN usuarios u
@@ -511,53 +514,487 @@ router.get('/mis-reservas', authenticateToken, async (req, res, next) => {
   }
 });
 
-// Insertar antes de export default router; usa los imports existentes.
 async function verificarTecnicoSolicitudes(req, res, next) {
   try {
     const [rows] = await pool.execute(
-      `SELECT u.id FROM usuarios u INNER JOIN perfiles_tecnico p ON p.usuario_id = u.id
-       WHERE u.id = ? AND u.rol = 'TECNICO' AND u.estado = 'ACTIVO'`, [req.user.sub]);
-    if (!rows.length) return res.status(403).json({ok:false,message:'Acceso exclusivo para técnicos activos.'});
+      `SELECT u.id
+       FROM usuarios u
+       INNER JOIN perfiles_tecnico p ON p.usuario_id = u.id
+       WHERE u.id = ? AND u.rol = 'TECNICO' AND u.estado = 'ACTIVO'`,
+      [req.user.sub]
+    );
+    if (!rows.length) {
+      return res.status(403).json({ ok: false, message: 'Acceso exclusivo para técnicos activos.' });
+    }
     next();
-  } catch (error) { next(error); }
+  } catch (error) {
+    next(error);
+  }
 }
 
-router.get('/mis-solicitudes', authenticateToken, verificarTecnicoSolicitudes, async (req,res,next) => {
+// Obtener solicitudes del técnico (oculta contacto/dirección hasta que el cliente acepte la cotización)
+router.get('/mis-solicitudes', authenticateToken, verificarTecnicoSolicitudes, async (req, res, next) => {
   try {
-    const [rows] = await pool.execute(`SELECT c.id, c.estado, c.precio_est_min, c.precio_est_max,
-      DATE_FORMAT(c.inicia_en, '%d/%m/%Y %H:%i') AS inicia_en,
-      (c.inicia_en > UTC_TIMESTAMP() - INTERVAL 5 HOUR) AS puede_confirmar,
-      u.nombre_completo AS cliente_nombre, m.nombre AS modalidad, i.descripcion AS incidencia_descripcion
-      FROM citas c JOIN usuarios u ON u.id = c.cliente_id
-      JOIN incidencias i ON i.id = c.incidencia_id AND i.cliente_id = c.cliente_id
-      JOIN modalidades_servicio m ON m.id = c.modalidad_id
-      WHERE c.tecnico_id = ? ORDER BY (c.estado = 'PENDIENTE') DESC, c.inicia_en DESC`, [req.user.sub]);
-    res.json({ok:true,data:rows});
-  } catch(error) { next(error); }
+    const [rows] = await pool.execute(
+      `SELECT
+         c.id,
+         inf.diagnostico, inf.solucion, r.calificacion, r.comentario,
+         c.incidencia_id,
+         c.estado,
+         c.precio_est_min,
+         c.precio_est_max,
+         c.precio_acordado,
+         DATE_FORMAT(c.inicia_en, '%d/%m/%Y %H:%i') AS inicia_en,
+         (c.inicia_en > UTC_TIMESTAMP() - INTERVAL 5 HOUR) AS puede_confirmar,
+         u.nombre_completo AS cliente_nombre,
+         CASE WHEN c.estado IN ('ACEPTADA', 'COMPLETADA') THEN u.telefono ELSE NULL END AS cliente_telefono,
+         CASE WHEN c.estado IN ('ACEPTADA', 'COMPLETADA') THEN u.correo ELSE NULL END AS cliente_correo,
+         CASE WHEN c.estado IN ('ACEPTADA', 'COMPLETADA') THEN d.calle ELSE NULL END AS cliente_calle,
+         CASE WHEN c.estado IN ('ACEPTADA', 'COMPLETADA') THEN d.referencia ELSE NULL END AS cliente_referencia,
+         m.nombre AS modalidad,
+         i.descripcion AS incidencia_descripcion,
+         te.nombre AS tipo_equipo,
+         cp.nombre AS categoria
+       FROM citas c
+       LEFT JOIN informes_servicio inf ON inf.cita_id = c.id
+       LEFT JOIN reseñas r ON r.cita_id = c.id
+       JOIN usuarios u ON u.id = c.cliente_id
+       JOIN incidencias i ON i.id = c.incidencia_id AND i.cliente_id = c.cliente_id
+       LEFT JOIN tipos_equipo te ON te.id = i.tipo_equipo_id
+       LEFT JOIN categorias_problema cp ON cp.id = i.categoria_id
+       JOIN modalidades_servicio m ON m.id = c.modalidad_id
+       LEFT JOIN direcciones d ON d.id = c.direccion_id
+       WHERE c.tecnico_id = ?
+       ORDER BY (c.estado IN ('PENDIENTE', 'COTIZADA')) DESC, c.inicia_en DESC`,
+      [req.user.sub]
+    );
+
+    const incidenciaIds = [...new Set(rows.map((r) => r.incidencia_id).filter(Boolean))];
+    const fotosPorIncidencia = new Map();
+
+    if (incidenciaIds.length > 0) {
+      const placeholders = incidenciaIds.map(() => '?').join(', ');
+      const [adjuntos] = await pool.execute(
+        `SELECT incidencia_id, url_archivo
+         FROM adjuntos_incidencia
+         WHERE incidencia_id IN (${placeholders})`,
+        incidenciaIds
+      );
+
+      for (const adj of adjuntos) {
+        if (!fotosPorIncidencia.has(adj.incidencia_id)) {
+          fotosPorIncidencia.set(adj.incidencia_id, []);
+        }
+        fotosPorIncidencia.get(adj.incidencia_id).push(adj.url_archivo);
+      }
+    }
+
+    const data = rows.map((row) => {
+      const telefonoLimpio = row.cliente_telefono ? String(row.cliente_telefono).replace(/\D/g, '') : '';
+      const whatsapp_url = telefonoLimpio
+        ? `https://wa.me/${telefonoLimpio.startsWith('51') ? telefonoLimpio : `51${telefonoLimpio}`}`
+        : null;
+
+      return {
+        ...row,
+        fotos: fotosPorIncidencia.get(row.incidencia_id) || [],
+        datos_desbloqueados: ['ACEPTADA', 'COMPLETADA'].includes(row.estado),
+        whatsapp_url
+      };
+    });
+
+    return res.json({ ok: true, data });
+  } catch (error) {
+    next(error);
+  }
 });
 
-router.patch('/:id/decision', authenticateToken, verificarTecnicoSolicitudes, async (req,res,next) => {
-  const estado = req.body?.estado;
-  if (!['CONFIRMADA','RECHAZADA'].includes(estado)) return res.status(400).json({ok:false,message:'Estado inválido.'});
+// Técnico cotiza/confirma o rechaza una solicitud pendiente
+router.patch('/:id/decision', authenticateToken, verificarTecnicoSolicitudes, async (req, res, next) => {
+  const decision = req.body?.estado;
+  const precioCotizadoRaw = req.body?.precio_acordado;
+
+  if (!['CONFIRMADA', 'COTIZADA', 'RECHAZADA'].includes(decision)) {
+    return res.status(400).json({ ok: false, message: 'Estado inválido.' });
+  }
+
+  let precioCotizado = null;
+  if (decision === 'COTIZADA' || decision === 'CONFIRMADA') {
+    if (precioCotizadoRaw !== undefined && precioCotizadoRaw !== null && precioCotizadoRaw !== '') {
+      const num = Number(precioCotizadoRaw);
+      if (!Number.isFinite(num) || num <= 0) {
+        return res.status(400).json({ ok: false, message: 'Ingresa un monto de cotización válido.' });
+      }
+      precioCotizado = Number(num.toFixed(2));
+    }
+  }
+
   let connection;
   try {
     connection = await pool.getConnection();
     await connection.beginTransaction();
-    const [rows] = await connection.execute(`SELECT estado, (inicia_en > UTC_TIMESTAMP() - INTERVAL 5 HOUR) AS futura
-      FROM citas WHERE id = ? AND tecnico_id = ? FOR UPDATE`, [req.params.id,req.user.sub]);
-    if (!rows.length) { await connection.rollback(); return res.status(404).json({ok:false,message:'Solicitud no encontrada.'}); }
-    if (rows[0].estado !== 'PENDIENTE' || (estado === 'CONFIRMADA' && !rows[0].futura)) {
-      await connection.rollback(); return res.status(409).json({ok:false,message:'La solicitud ya no puede recibir esa decisión.'});
+
+    const [rows] = await connection.execute(
+      `SELECT estado, precio_est_min, (inicia_en > UTC_TIMESTAMP() - INTERVAL 5 HOUR) AS futura
+       FROM citas
+       WHERE id = ? AND tecnico_id = ?
+       FOR UPDATE`,
+      [req.params.id, req.user.sub]
+    );
+
+    if (!rows.length) {
+      await connection.rollback();
+      return res.status(404).json({ ok: false, message: 'Solicitud no encontrada.' });
     }
-    await connection.execute('UPDATE citas SET estado = ? WHERE id = ? AND tecnico_id = ?', [estado,req.params.id,req.user.sub]);
-    await connection.execute(`INSERT INTO historial_estado_cita (id,cita_id,estado_anterior,estado_nuevo,cambiado_por,cambiado_en)
-      VALUES (?,?,'PENDIENTE',?,?,NOW(3))`, [randomUUID(),req.params.id,estado,req.user.sub]);
+
+    const estadoActual = rows[0].estado;
+    if (estadoActual !== 'PENDIENTE' || (decision !== 'RECHAZADA' && !rows[0].futura)) {
+      await connection.rollback();
+      return res.status(409).json({ ok: false, message: 'La solicitud ya no puede recibir esa decisión.' });
+    }
+
+    const nuevoEstado = decision === 'CONFIRMADA' ? 'COTIZADA' : decision;
+    const montoFinalPropuesto = decision === 'RECHAZADA'
+      ? null
+      : (precioCotizado ?? Number(rows[0].precio_est_min));
+
+    await connection.execute(
+      `UPDATE citas
+       SET estado = ?, precio_acordado = ?
+       WHERE id = ? AND tecnico_id = ?`,
+      [nuevoEstado, montoFinalPropuesto, req.params.id, req.user.sub]
+    );
+
+    await connection.execute(
+      `INSERT INTO historial_estado_cita (id, cita_id, estado_anterior, estado_nuevo, cambiado_por, cambiado_en)
+       VALUES (?, ?, ?, ?, ?, NOW(3))`,
+      [randomUUID(), req.params.id, estadoActual, nuevoEstado, req.user.sub]
+    );
+
     await connection.commit();
-    res.json({ok:true,data:{id:req.params.id,estado}});
-  } catch(error) {
-    if(connection) await connection.rollback().catch(() => {});
+    return res.json({
+      ok: true,
+      data: { id: req.params.id, estado: nuevoEstado, precio_acordado: montoFinalPropuesto }
+    });
+  } catch (error) {
+    if (connection) await connection.rollback().catch(() => {});
     next(error);
-  } finally { if(connection) connection.release(); }
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
+// Cliente acepta la cotización y confirma pago (YAPE / PLIN / TARJETA) -> pasa a ACEPTADA
+router.post('/:id/aceptar-cotizacion', authenticateToken, async (req, res, next) => {
+  const metodoPago = String(req.body?.metodo_pago || 'YAPE').toUpperCase();
+  if (!['YAPE', 'PLIN', 'TARJETA'].includes(metodoPago)) {
+    return res.status(400).json({ ok: false, message: 'Método de pago no válido.' });
+  }
+
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+
+    const [rows] = await connection.execute(
+      `SELECT estado, precio_acordado, precio_est_min
+       FROM citas
+       WHERE id = ? AND cliente_id = ?
+       FOR UPDATE`,
+      [req.params.id, req.user.sub]
+    );
+
+    if (!rows.length) {
+      await connection.rollback();
+      return res.status(404).json({ ok: false, message: 'Reserva no encontrada.' });
+    }
+
+    if (rows[0].estado !== 'COTIZADA') {
+      await connection.rollback();
+      return res.status(409).json({ ok: false, message: 'Solo puedes aceptar cotizaciones en estado COTIZADA.' });
+    }
+
+    const montoAcordado = rows[0].precio_acordado ?? rows[0].precio_est_min;
+
+    await connection.execute(
+      `UPDATE citas
+       SET estado = 'ACEPTADA', precio_acordado = ?
+       WHERE id = ? AND cliente_id = ?`,
+      [montoAcordado, req.params.id, req.user.sub]
+    );
+
+    await connection.execute(
+      `INSERT INTO historial_estado_cita (id, cita_id, estado_anterior, estado_nuevo, cambiado_por, cambiado_en)
+       VALUES (?, ?, 'COTIZADA', 'ACEPTADA', ?, NOW(3))`,
+      [randomUUID(), req.params.id, req.user.sub]
+    );
+
+    await connection.commit();
+    return res.json({
+      ok: true,
+      data: {
+        id: req.params.id,
+        estado: 'ACEPTADA',
+        precio_acordado: montoAcordado,
+        metodo_pago: metodoPago,
+        codigo_operacion: `FX-${Date.now().toString().slice(-6)}`
+      }
+    });
+  } catch (error) {
+    if (connection) await connection.rollback().catch(() => {});
+    next(error);
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
+// Cliente rechaza la cotización propuesta por el técnico -> pasa a RECHAZADA
+router.post('/:id/rechazar-cotizacion', authenticateToken, async (req, res, next) => {
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+
+    const [rows] = await connection.execute(
+      `SELECT estado
+       FROM citas
+       WHERE id = ? AND cliente_id = ?
+       FOR UPDATE`,
+      [req.params.id, req.user.sub]
+    );
+
+    if (!rows.length) {
+      await connection.rollback();
+      return res.status(404).json({ ok: false, message: 'Reserva no encontrada.' });
+    }
+
+    if (rows[0].estado !== 'COTIZADA') {
+      await connection.rollback();
+      return res.status(409).json({ ok: false, message: 'Solo puedes rechazar cotizaciones en estado COTIZADA.' });
+    }
+
+    await connection.execute(
+      `UPDATE citas
+       SET estado = 'RECHAZADA'
+       WHERE id = ? AND cliente_id = ?`,
+      [req.params.id, req.user.sub]
+    );
+
+    await connection.execute(
+      `INSERT INTO historial_estado_cita (id, cita_id, estado_anterior, estado_nuevo, cambiado_por, cambiado_en)
+       VALUES (?, ?, 'COTIZADA', 'RECHAZADA', ?, NOW(3))`,
+      [randomUUID(), req.params.id, req.user.sub]
+    );
+
+    await connection.commit();
+    return res.json({
+      ok: true,
+      data: { id: req.params.id, estado: 'RECHAZADA' }
+    });
+  } catch (error) {
+    if (connection) await connection.rollback().catch(() => {});
+    next(error);
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
+// Técnico marca la cita aceptada como COMPLETADA
+router.post('/:id/completar', authenticateToken, verificarTecnicoSolicitudes, async (req, res, next) => {
+  const { diagnostico, solucion } = req.body ?? {};
+  if (![diagnostico, solucion].every(v => typeof v === 'string' && v.trim() && v.length <= 3000)) {
+    return res.status(400).json({ ok: false, message: 'Completa el diagnóstico y la solución con hasta 3000 caracteres por campo.' });
+  }
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+
+    const [rows] = await connection.execute(
+      `SELECT estado
+       FROM citas
+       WHERE id = ? AND tecnico_id = ?
+       FOR UPDATE`,
+      [req.params.id, req.user.sub]
+    );
+
+    if (!rows.length) {
+      await connection.rollback();
+      return res.status(404).json({ ok: false, message: 'Solicitud no encontrada.' });
+    }
+
+    if (rows[0].estado !== 'ACEPTADA') {
+      await connection.rollback();
+      return res.status(409).json({ ok: false, message: 'Solo puedes completar citas en estado ACEPTADA.' });
+    }
+
+    await connection.execute(
+      'INSERT INTO informes_servicio (cita_id, diagnostico, solucion) VALUES (?, ?, ?)',
+      [req.params.id, diagnostico.trim(), solucion.trim()]
+    );
+    await connection.execute(
+      `UPDATE citas
+       SET estado = 'COMPLETADA', completada_en = NOW(3)
+       WHERE id = ? AND tecnico_id = ?`,
+      [req.params.id, req.user.sub]
+    );
+
+    await connection.execute(
+      `INSERT INTO historial_estado_cita (id, cita_id, estado_anterior, estado_nuevo, cambiado_por, cambiado_en)
+       VALUES (?, ?, 'ACEPTADA', 'COMPLETADA', ?, NOW(3))`,
+      [randomUUID(), req.params.id, req.user.sub]
+    );
+
+    await connection.commit();
+    return res.json({
+      ok: true,
+      data: { id: req.params.id, estado: 'COMPLETADA' }
+    });
+  } catch (error) {
+    if (connection) await connection.rollback().catch(() => {});
+    next(error);
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
+router.post('/:id/calificar', authenticateToken, async (req, res, next) => {
+  const { calificacion, comentario = '' } = req.body ?? {};
+  if (req.user.rol !== 'CLIENTE') {
+    return res.status(403).json({ ok: false, message: 'Solo el cliente puede calificar el servicio.' });
+  }
+  if (!Number.isInteger(calificacion) || calificacion < 1 || calificacion > 5 ||
+      typeof comentario !== 'string' || comentario.length > 1000) {
+    return res.status(400).json({ ok: false, message: 'Elige de 1 a 5 estrellas y escribe hasta 1000 caracteres.' });
+  }
+
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+    const [[cita]] = await connection.execute(
+      'SELECT id, estado, tecnico_id FROM citas WHERE id = ? AND cliente_id = ? FOR UPDATE',
+      [req.params.id, req.user.sub]
+    );
+    if (!cita || cita.estado !== 'COMPLETADA') {
+      await connection.rollback();
+      return res.status(cita ? 409 : 404).json({
+        ok: false, message: cita ? 'El servicio aún no está completado.' : 'Reserva no encontrada.'
+      });
+    }
+
+    // Serializar calificaciones de distintas citas del mismo técnico antes de calcular el promedio.
+    await connection.execute('SELECT usuario_id FROM perfiles_tecnico WHERE usuario_id = ? FOR UPDATE', [cita.tecnico_id]);
+    const texto = comentario.trim() || null;
+    await connection.execute(
+      'INSERT INTO reseñas (id, cita_id, cliente_id, tecnico_id, calificacion, comentario) VALUES (?, ?, ?, ?, ?, ?)',
+      [randomUUID(), cita.id, req.user.sub, cita.tecnico_id, calificacion, texto]
+    );
+    const [[stats]] = await connection.execute(
+      'SELECT AVG(calificacion) AS promedio, COUNT(*) AS total FROM reseñas WHERE tecnico_id = ?',
+      [cita.tecnico_id]
+    );
+    await connection.execute(
+      'UPDATE perfiles_tecnico SET calificacion_prom = ?, nro_reseñas = ? WHERE usuario_id = ?',
+      [stats.promedio, stats.total, cita.tecnico_id]
+    );
+    await connection.commit();
+    res.status(201).json({ ok: true, data: { calificacion, comentario: texto, puede_calificar: false } });
+  } catch (error) {
+    if (connection) await connection.rollback().catch(() => {});
+    if (error.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ ok: false, message: 'Ya calificaste este servicio. Actualiza la página para ver tu reseña.' });
+    }
+    next(error);
+  } finally {
+    connection?.release();
+  }
+});
+
+// Obtener detalle completo de una reserva del cliente (o técnico asignado)
+router.get('/:id', authenticateToken, async (req, res, next) => {
+  try {
+    const userId = req.user.sub;
+
+    const [rows] = await pool.execute(
+      `SELECT
+         c.id,
+         inf.diagnostico, inf.solucion, r.calificacion, r.comentario,
+         c.incidencia_id,
+         c.cliente_id,
+         c.tecnico_id,
+         u_tec.nombre_completo AS tecnico_nombre,
+         u_tec.correo AS tecnico_correo,
+         u_tec.telefono AS tecnico_telefono,
+         m.nombre AS modalidad,
+         m.codigo AS modalidad_codigo,
+         c.inicia_en,
+         c.termina_en,
+         c.estado AS estado_reserva,
+         c.precio_est_min,
+         c.precio_est_max,
+         c.precio_acordado,
+         c.creado_en,
+         i.descripcion AS incidencia_descripcion,
+         te.nombre AS tipo_equipo,
+         cp.nombre AS categoria
+       FROM citas c
+       LEFT JOIN informes_servicio inf ON inf.cita_id = c.id
+       LEFT JOIN reseñas r ON r.cita_id = c.id
+       INNER JOIN incidencias i ON i.id = c.incidencia_id
+       LEFT JOIN tipos_equipo te ON te.id = i.tipo_equipo_id
+       LEFT JOIN categorias_problema cp ON cp.id = i.categoria_id
+       INNER JOIN usuarios u_tec ON u_tec.id = c.tecnico_id
+       INNER JOIN modalidades_servicio m ON m.id = c.modalidad_id
+       WHERE c.id = ? AND (c.cliente_id = ? OR c.tecnico_id = ?)
+       LIMIT 1`,
+      [req.params.id, userId, userId]
+    );
+
+    if (!rows.length) {
+      return res.status(404).json({ ok: false, message: 'Reserva no encontrada.' });
+    }
+
+    const cita = rows[0];
+
+    const [adjuntos] = await pool.execute(
+      `SELECT url_archivo FROM adjuntos_incidencia WHERE incidencia_id = ?`,
+      [cita.incidencia_id]
+    );
+
+    const [historial] = await pool.execute(
+      `SELECT
+         h.id,
+         h.estado_anterior,
+         h.estado_nuevo,
+         h.cambiado_en,
+         u.nombre_completo AS cambiado_por_nombre
+       FROM historial_estado_cita h
+       LEFT JOIN usuarios u ON u.id = h.cambiado_por
+       WHERE h.cita_id = ?
+       ORDER BY h.cambiado_en ASC`,
+      [req.params.id]
+    );
+
+    const desbloqueado = ['ACEPTADA', 'COMPLETADA'].includes(cita.estado_reserva);
+
+    return res.json({
+      ok: true,
+      data: {
+        ...cita,
+        puede_calificar: req.user.rol === 'CLIENTE' && cita.cliente_id === userId &&
+          cita.estado_reserva === 'COMPLETADA' && cita.calificacion == null,
+        estado: cita.estado_reserva,
+        tecnico_correo: desbloqueado ? cita.tecnico_correo : null,
+        tecnico_telefono: desbloqueado ? cita.tecnico_telefono : null,
+        datos_tecnico_desbloqueados: desbloqueado,
+        fotos: adjuntos.map((a) => a.url_archivo),
+        historial
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
 });
 
 export default router;

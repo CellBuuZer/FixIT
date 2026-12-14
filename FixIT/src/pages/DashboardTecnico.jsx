@@ -1,3 +1,4 @@
+import { CierreServicio, ResultadoServicio } from '../components/Servicio'
 import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import './DashboardTecnico.css'
@@ -35,6 +36,13 @@ function getAvatarUrl(url) {
     return url
 }
 
+function getAdjuntoUrl(url) {
+    if (!url) return null
+    if (url.startsWith('http://') || url.startsWith('https://')) return url
+    if (url.startsWith('/')) return `${BASE_URL}${url}`
+    return `${BASE_URL}/${url}`
+}
+
 function DashboardTecnico() {
     const navigate = useNavigate()
     const [perfil, setPerfil] = useState(null)
@@ -48,6 +56,8 @@ function DashboardTecnico() {
     const [filtroSolicitudes, setFiltroSolicitudes] = useState('TODAS')
     const [procesandoSolicitud, setProcesandoSolicitud] = useState(null)
     const [avisoSolicitud, setAvisoSolicitud] = useState('')
+    const [cotizandoId, setCotizandoId] = useState(null)
+    const [montoCotizacion, setMontoCotizacion] = useState('')
 
     const [distritosDisponibles, setDistritosDisponibles] = useState([])
     const [distritosSeleccionados, setDistritosSeleccionados] = useState([])
@@ -94,7 +104,6 @@ function DashboardTecnico() {
         navigate('/login')
     }, [navigate])
 
-    // Limpiar URL temporal de vista previa de avatar al cambiar o desmontar
     useEffect(() => {
         const preview = formData.avatarPreview
         return () => { if (preview) URL.revokeObjectURL(preview) }
@@ -125,29 +134,36 @@ function DashboardTecnico() {
         return () => { activo = false }
     }, [navigate, aplicarDatosPerfil])
 
+    const cargarSolicitudes = useCallback(async (signal) => {
+        try {
+            const json = await peticionApi('/citas/mis-solicitudes', { signal })
+            if (!Array.isArray(json.data)) throw new Error('No se pudieron cargar las solicitudes.')
+            if (!signal?.aborted) {
+                setSolicitudes(json.data)
+                setErrorSolicitudes('')
+            }
+        } catch (err) {
+            if (!signal?.aborted && err.name !== 'AbortError') setErrorSolicitudes(err.message)
+        } finally {
+            if (!signal?.aborted) setCargaSolicitudes(false)
+        }
+    }, [])
+
     useEffect(() => {
         if (!perfil || procesandoSolicitud) return
         const controller = new AbortController()
         let timer
 
-        const cargar = async () => {
-            try {
-                const json = await peticionApi('/citas/mis-solicitudes', { signal: controller.signal })
-                if (!Array.isArray(json.data)) throw new Error('No se pudieron cargar las solicitudes.')
-                if (!controller.signal.aborted) { setSolicitudes(json.data); setErrorSolicitudes('') }
-            } catch (err) {
-                if (!controller.signal.aborted && err.name !== 'AbortError') setErrorSolicitudes(err.message)
-            } finally {
-                if (!controller.signal.aborted) {
-                    setCargaSolicitudes(false)
-                    timer = setTimeout(cargar, 30000)
-                }
+        const poll = async () => {
+            await cargarSolicitudes(controller.signal)
+            if (!controller.signal.aborted) {
+                timer = setTimeout(poll, 30000)
             }
         }
 
-        cargar()
+        poll()
         return () => { controller.abort(); clearTimeout(timer) }
-    }, [perfil, vistaActual, procesandoSolicitud])
+    }, [perfil, vistaActual, procesandoSolicitud, cargarSolicitudes])
 
     useEffect(() => {
         if (!mensajeExito && !mensajePassword) return
@@ -155,17 +171,66 @@ function DashboardTecnico() {
         target.scrollTo({ top: 0, behavior: 'smooth' })
     }, [mensajeExito, mensajePassword])
 
-    async function decidirSolicitud(id, estado) {
-        const msg = estado === 'CONFIRMADA' ? '¿Confirmar esta solicitud?' : '¿Rechazar esta solicitud?'
-        if (procesandoSolicitud || !window.confirm(msg)) return
-        setProcesandoSolicitud(id); setAvisoSolicitud(''); setErrorSolicitudes('')
+    function abrirCotizacion(solicitud) {
+        setCotizandoId(solicitud.id)
+        setMontoCotizacion(String(solicitud.precio_acordado ?? solicitud.precio_est_min ?? ''))
+        setAvisoSolicitud('')
+        setErrorSolicitudes('')
+    }
+
+    async function enviarDecision(id, estado, precioAcordado = null) {
+        if (procesandoSolicitud) return
+        if (estado === 'RECHAZADA' && !window.confirm('¿Rechazar esta solicitud?')) return
+
+        let montoValidado = null
+        if (estado === 'COTIZADA') {
+            const num = Number(precioAcordado)
+            if (!Number.isFinite(num) || num <= 0) {
+                setErrorSolicitudes('Ingresa un monto de cotización mayor a S/ 0.00.')
+                return
+            }
+            montoValidado = Number(num.toFixed(2))
+        }
+
+        setProcesandoSolicitud(id)
+        setAvisoSolicitud('')
+        setErrorSolicitudes('')
         try {
-            const json = await peticionApi(`/citas/${encodeURIComponent(id)}/decision`, {
+            await peticionApi(`/citas/${encodeURIComponent(id)}/decision`, {
                 method: 'PATCH',
-                body: JSON.stringify({ estado })
+                body: JSON.stringify({
+                    estado,
+                    ...(montoValidado !== null ? { precio_acordado: montoValidado } : {})
+                })
             })
-            setSolicitudes(prev => prev.map(s => s.id === id ? { ...s, estado: json.data.estado } : s))
-            setAvisoSolicitud('Solicitud actualizada correctamente.')
+            setCotizandoId(null)
+            setMontoCotizacion('')
+            await cargarSolicitudes()
+            setAvisoSolicitud(
+                estado === 'COTIZADA'
+                    ? 'Cotización enviada. El cliente debe aceptarla para desbloquear su contacto.'
+                    : 'Solicitud rechazada correctamente.'
+            )
+        } catch (err) {
+            setErrorSolicitudes(err.message)
+        } finally {
+            setProcesandoSolicitud(null)
+        }
+    }
+
+    async function marcarCompletada(id, informe) {
+        if (procesandoSolicitud) return
+        if (!window.confirm('¿Enviar el informe al cliente y cerrar el servicio?')) return
+
+        setProcesandoSolicitud(id)
+        setAvisoSolicitud('')
+        setErrorSolicitudes('')
+        try {
+            await peticionApi(`/citas/${encodeURIComponent(id)}/completar`, {
+                method: 'POST', body: JSON.stringify(informe)
+            })
+            await cargarSolicitudes()
+            setAvisoSolicitud('Informe enviado. Servicio completado.')
         } catch (err) {
             setErrorSolicitudes(err.message)
         } finally {
@@ -436,11 +501,18 @@ function DashboardTecnico() {
                 {vistaActual === 'trabajos' && (
                     <div className="fade-in">
                         <div className="ts-heading">
-                            <div><h2>Bandeja de solicitudes</h2><p>Gestiona las reservas de tus clientes.</p></div>
+                            <div><h2>Bandeja de solicitudes</h2><p>Cotiza tus servicios y accede a los datos del cliente cuando acepte.</p></div>
                             <span className="ts-pill pendiente">{pendientes} pendientes</span>
                         </div>
                         <div className="ts-filters" aria-label="Filtrar solicitudes">
-                            {[['TODAS', 'Todas'], ['PENDIENTE', 'Pendientes'], ['CONFIRMADA', 'Confirmadas'], ['RECHAZADA', 'Rechazadas']].map(([val, label]) => (
+                            {[
+                                ['TODAS', 'Todas'],
+                                ['PENDIENTE', 'Pendientes'],
+                                ['COTIZADA', 'Cotizadas'],
+                                ['ACEPTADA', 'Aceptadas'],
+                                ['COMPLETADA', 'Completadas'],
+                                ['RECHAZADA', 'Rechazadas']
+                            ].map(([val, label]) => (
                                 <button type="button" key={val} aria-pressed={filtroSolicitudes === val} onClick={() => setFiltroSolicitudes(val)}>{label}</button>
                             ))}
                         </div>
@@ -457,16 +529,133 @@ function DashboardTecnico() {
                                             <div><h3>{s.cliente_nombre}</h3><p>Solicitud #{s.id.slice(0, 8)}</p></div>
                                             <span className={`ts-pill ${s.estado.toLowerCase()}`}>{s.estado}</span>
                                         </div>
+                                        <div style={{ margin: '0.6rem 0', fontSize: '0.9rem', color: '#374151', display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+                                            <span><strong>Equipo:</strong> {s.tipo_equipo || 'No especificado'}</span>
+                                            <span>·</span>
+                                            <span><strong>Categoría:</strong> {s.categoria || 'Sin categoría'}</span>
+                                        </div>
                                         <p className="ts-description">{s.incidencia_descripcion}</p>
+                                        {Array.isArray(s.fotos) && s.fotos.length > 0 && (
+                                            <div style={{ margin: '0.75rem 0' }}>
+                                                <strong style={{ fontSize: '0.85rem', color: '#374151', display: 'block', marginBottom: '0.4rem' }}>
+                                                    Fotos adjuntas de la incidencia ({s.fotos.length}):
+                                                </strong>
+                                                <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+                                                    {s.fotos.map((foto, idx) => {
+                                                        const src = getAdjuntoUrl(foto)
+                                                        return (
+                                                            <a
+                                                                key={idx}
+                                                                href={src}
+                                                                target="_blank"
+                                                                rel="noreferrer"
+                                                                title="Abrir imagen en tamaño completo"
+                                                            >
+                                                                <img
+                                                                    src={src}
+                                                                    alt={`Evidencia ${idx + 1} de la incidencia`}
+                                                                    style={{
+                                                                        width: '110px',
+                                                                        height: '110px',
+                                                                        objectFit: 'cover',
+                                                                        borderRadius: '8px',
+                                                                        border: '1px solid #d1d5db'
+                                                                    }}
+                                                                />
+                                                            </a>
+                                                        )
+                                                    })}
+                                                </div>
+                                            </div>
+                                        )}
                                         <dl className="ts-details">
                                             <div><dt>Modalidad</dt><dd>{s.modalidad}</dd></div>
                                             <div><dt>Fecha y hora (Perú)</dt><dd>{s.inicia_en}</dd></div>
                                             <div><dt>Tarifa estimada</dt><dd>S/ {Number(s.precio_est_min).toFixed(2)} – {Number(s.precio_est_max).toFixed(2)}</dd></div>
+                                            {s.precio_acordado != null && (
+                                                <div><dt>Monto cotizado / acordado</dt><dd><strong>S/ {Number(s.precio_acordado).toFixed(2)}</strong></dd></div>
+                                            )}
                                         </dl>
-                                        {s.estado === 'PENDIENTE' && (
+
+                                        {s.estado === 'COTIZADA' && (
+                                            <p className="ts-ayuda" style={{ marginTop: '0.75rem', color: '#0369a1' }}>
+                                                ⏳ Cotización enviada (S/ {Number(s.precio_acordado).toFixed(2)}). Esperando que el cliente la acepte para desbloquear su contacto.
+                                            </p>
+                                        )}
+
+                                        {s.datos_desbloqueados && (
+                                            <div style={{ marginTop: '1rem', padding: '0.9rem', borderRadius: '8px', background: '#f0fdf4', border: '1px solid #86efac' }}>
+                                                <strong style={{ color: '#166534', display: 'block', marginBottom: '0.4rem' }}>
+                                                    ✓ Solicitud aceptada por el cliente — Datos de contacto desbloqueados
+                                                </strong>
+                                                <p style={{ margin: '0.2rem 0', fontSize: '0.9rem' }}>
+                                                    <strong>Teléfono:</strong> {s.cliente_telefono || 'No registrado'}
+                                                </p>
+                                                <p style={{ margin: '0.2rem 0', fontSize: '0.9rem' }}>
+                                                    <strong>Correo:</strong> {s.cliente_correo || 'No registrado'}
+                                                </p>
+                                                {s.cliente_calle && (
+                                                    <p style={{ margin: '0.2rem 0', fontSize: '0.9rem' }}>
+                                                        <strong>Dirección:</strong> {s.cliente_calle}{s.cliente_referencia ? ` (${s.cliente_referencia})` : ''}
+                                                    </p>
+                                                )}
+                                                {s.whatsapp_url && (
+                                                    <a
+                                                        href={`${s.whatsapp_url}?text=${encodeURIComponent(`Hola ${s.cliente_nombre}, soy ${perfil.nombre} de FixIT respecto a tu solicitud #${s.id.slice(0, 8)} por S/ ${Number(s.precio_acordado).toFixed(2)}.`)}`}
+                                                        target="_blank"
+                                                        rel="noreferrer"
+                                                        className="ts-primary"
+                                                        style={{ display: 'inline-block', marginTop: '0.6rem', textDecoration: 'none' }}
+                                                    >
+                                                        Contactar por WhatsApp →
+                                                    </a>
+                                                )}
+                                            </div>
+                                        )}
+
+                                        {s.estado === 'ACEPTADA' && (
+                                            <CierreServicio ocupado={Boolean(procesandoSolicitud)} guardar={informe => marcarCompletada(s.id, informe)} />
+                                        )}
+                                        {s.estado === 'COMPLETADA' && <ResultadoServicio cita={s} />}
+
+                                        {s.estado === 'PENDIENTE' && cotizandoId === s.id && (
+                                            <div style={{ marginTop: '0.9rem', padding: '0.9rem', borderRadius: '8px', background: '#f9fafb', border: '1px solid #d1d5db' }}>
+                                                <label style={{ display: 'block', fontSize: '0.9rem', fontWeight: '600', marginBottom: '0.4rem' }}>
+                                                    Tu cotización para este servicio (S/)
+                                                </label>
+                                                <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                                                    <input
+                                                        type="number"
+                                                        step="0.50"
+                                                        min="1"
+                                                        value={montoCotizacion}
+                                                        onChange={e => setMontoCotizacion(e.target.value)}
+                                                        style={{ padding: '0.45rem 0.7rem', borderRadius: '6px', border: '1px solid #9ca3af', width: '150px' }}
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        className="ts-primary"
+                                                        disabled={procesandoSolicitud === s.id}
+                                                        onClick={() => enviarDecision(s.id, 'COTIZADA', montoCotizacion)}
+                                                    >
+                                                        {procesandoSolicitud === s.id ? 'Enviando...' : 'Enviar cotización'}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="ts-reject"
+                                                        disabled={procesandoSolicitud === s.id}
+                                                        onClick={() => setCotizandoId(null)}
+                                                    >
+                                                        Cancelar
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        {s.estado === 'PENDIENTE' && cotizandoId !== s.id && (
                                             <div className="ts-actions">
-                                                <button type="button" className="ts-reject" disabled={!!procesandoSolicitud} onClick={() => decidirSolicitud(s.id, 'RECHAZADA')}>Rechazar</button>
-                                                <button type="button" className="ts-primary" disabled={!!procesandoSolicitud || !s.puede_confirmar} onClick={() => decidirSolicitud(s.id, 'CONFIRMADA')}>Aceptar solicitud</button>
+                                                <button type="button" className="ts-reject" disabled={!!procesandoSolicitud} onClick={() => enviarDecision(s.id, 'RECHAZADA')}>Rechazar</button>
+                                                <button type="button" className="ts-primary" disabled={!!procesandoSolicitud || !s.puede_confirmar} onClick={() => abrirCotizacion(s)}>Cotizar y aceptar</button>
                                                 {!s.puede_confirmar && <small>La fecha de esta reserva ya pasó.</small>}
                                             </div>
                                         )}

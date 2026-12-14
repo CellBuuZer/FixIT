@@ -6,14 +6,35 @@ import {
 } from '../services/api'
 import './DashboardCliente.css'
 
+const FILTROS_INCIDENCIAS = [
+  ['TODAS', 'Todas'],
+  ['REPORTADA', 'Reportadas'],
+  ['EN_PROCESO', 'En proceso'],
+  ['RESUELTA', 'Resueltas'],
+]
+
+const FILTROS_RESERVAS = [
+  ['TODAS', 'Todas'],
+  ['PENDIENTE', 'Pendientes'],
+  ['COTIZADA', 'Cotizadas'],
+  ['ACEPTADA', 'Aceptadas'],
+  ['COMPLETADA', 'Completadas'],
+  ['RECHAZADA', 'Rechazadas'],
+]
+
 function DashboardCliente() {
   const navigate = useNavigate()
 
   const [usuario, setUsuario] = useState(null)
   const [pestanaActiva, setPestanaActiva] = useState('incidencias')
+  const [filtroIncidencias, setFiltroIncidencias] = useState('TODAS')
+  const [filtroReservas, setFiltroReservas] = useState('TODAS')
+
   const [incidencias, setIncidencias] = useState([])
   const [cargando, setCargando] = useState(true)
   const [errorIncidencias, setErrorIncidencias] = useState('')
+  const [eliminandoIncidenciaId, setEliminandoIncidenciaId] = useState(null)
+  const [avisoIncidencia, setAvisoIncidencia] = useState('')
 
   const [reservas, setReservas] = useState([])
   const [cargandoReservas, setCargandoReservas] = useState(true)
@@ -22,7 +43,6 @@ function DashboardCliente() {
   useEffect(() => {
     let activo = true
 
-    // 🚨 1. VALIDACIÓN RÁPIDA: Leemos el LocalStorage para expulsar al técnico sin parpadeos visuales
     const userStr = localStorage.getItem('fixit_user')
     if (userStr) {
       try {
@@ -48,7 +68,6 @@ function DashboardCliente() {
             resultadoUsuario?.usuario ??
             resultadoUsuario
 
-          // 🚨 2. VALIDACIÓN SEGURA: Confirmamos con el backend
           if (datosUsuario?.rol === 'TECNICO') {
             navigate('/dashboard-tecnico', { replace: true })
             return
@@ -83,41 +102,27 @@ function DashboardCliente() {
       }
     }
 
-    async function cargarReservas() {
+    async function cargarReservasIniciales() {
       try {
         const token = localStorage.getItem('fixit_token')
-
         if (!token) {
           throw new Error('Debes iniciar sesión para consultar tus reservas.')
         }
 
         const rawApiUrl = import.meta.env.VITE_API_URL || 'http://localhost:3000/api'
-        
-        const respuesta = await fetch(
-          `${rawApiUrl}/citas/mis-reservas`,
-          {
-            headers: {
-              Authorization: `Bearer ${token}`,
-            },
-          }
-        )
-
+        const respuesta = await fetch(`${rawApiUrl}/citas/mis-reservas`, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
         const resultado = await respuesta.json()
-
         if (!respuesta.ok || resultado.ok !== true) {
-          throw new Error(
-            resultado.message || 'No se pudieron cargar las reservas.'
-          )
+          throw new Error(resultado.message || 'No se pudieron cargar las reservas.')
         }
 
         if (activo) {
-          setReservas(
-            Array.isArray(resultado.data) ? resultado.data : []
-          )
+          setReservas(Array.isArray(resultado.data) ? resultado.data : [])
         }
       } catch (error) {
         console.error('Error al obtener reservas:', error)
-
         if (activo) {
           setErrorReservas('No se pudieron cargar tus reservas.')
         }
@@ -129,12 +134,48 @@ function DashboardCliente() {
     }
 
     cargarDashboard()
-    cargarReservas()
+    cargarReservasIniciales()
 
     return () => {
       activo = false
     }
   }, [navigate])
+
+  const eliminarIncidencia = async (incidenciaId) => {
+    if (eliminandoIncidenciaId) return
+    const confirmar = window.confirm('¿Seguro que deseas eliminar esta incidencia?')
+    if (!confirmar) return
+
+    try {
+      setEliminandoIncidenciaId(incidenciaId)
+      setAvisoIncidencia('')
+      setErrorIncidencias('')
+
+      const token = localStorage.getItem('fixit_token')
+      if (!token) throw new Error('Debes iniciar sesión para eliminar la incidencia.')
+
+      const rawApiUrl = import.meta.env.VITE_API_URL || 'http://localhost:3000/api'
+      const respuesta = await fetch(
+        `${rawApiUrl}/incidencias/${encodeURIComponent(incidenciaId)}`,
+        {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      )
+
+      const resultado = await respuesta.json()
+      if (!respuesta.ok || !resultado.success) {
+        throw new Error(resultado.message || 'No se pudo eliminar la incidencia.')
+      }
+
+      setIncidencias((prev) => prev.filter((item) => item.id !== incidenciaId))
+      setAvisoIncidencia('Incidencia eliminada correctamente.')
+    } catch (error) {
+      setErrorIncidencias(error.message || 'No se pudo eliminar la incidencia.')
+    } finally {
+      setEliminandoIncidenciaId(null)
+    }
+  }
 
   const nombreUsuario =
     usuario?.nombre_completo ||
@@ -183,7 +224,9 @@ function DashboardCliente() {
       valor.includes('EN_PROCESO') ||
       valor.includes('ASIGNAD') ||
       valor.includes('ATENCION') ||
-      valor.includes('ATENCIÓN')
+      valor.includes('ATENCIÓN') ||
+      valor.includes('COTIZAD') ||
+      valor.includes('ACEPTAD')
     ) {
       return 'proceso'
     }
@@ -194,9 +237,62 @@ function DashboardCliente() {
     ) {
       return 'resuelta'
     }
-    if (valor.includes('CANCEL')) return 'cancelada'
+    if (valor.includes('CANCEL') || valor.includes('RECHAZ')) return 'cancelada'
     return 'pendiente'
   }
+
+  const incidenciasFiltradas = incidencias.filter((inc) => {
+    if (filtroIncidencias === 'TODAS') return true
+    const est = (inc.estado || '').toUpperCase()
+    if (filtroIncidencias === 'EN_PROCESO') {
+      return est.includes('PROCESO') || est.includes('ASIGNAD') || est.includes('COTIZAD') || est.includes('ACEPTAD')
+    }
+    if (filtroIncidencias === 'RESUELTA') {
+      return est.includes('RESUELT') || est.includes('COMPLET') || est.includes('FINALIZ')
+    }
+    return est === filtroIncidencias
+  })
+
+  const reservasFiltradas = reservas.filter((res) => {
+    if (filtroReservas === 'TODAS') return true
+    return (res.estado || '').toUpperCase() === filtroReservas
+  })
+
+  const renderBarraFiltros = (opciones, valorActual, onCambiar, ariaLabel) => (
+    <div
+      aria-label={ariaLabel}
+      style={{
+        display: 'flex',
+        gap: '0.5rem',
+        flexWrap: 'wrap',
+        marginBottom: '1.15rem',
+      }}
+    >
+      {opciones.map(([val, etiqueta]) => {
+        const activo = valorActual === val
+        return (
+          <button
+            key={val}
+            type="button"
+            aria-pressed={activo}
+            onClick={() => onCambiar(val)}
+            style={{
+              padding: '0.42rem 0.9rem',
+              borderRadius: '999px',
+              border: activo ? '1px solid #2563eb' : '1px solid #d1d5db',
+              background: activo ? '#2563eb' : '#ffffff',
+              color: activo ? '#ffffff' : '#374151',
+              fontSize: '0.86rem',
+              fontWeight: activo ? '600' : '500',
+              cursor: 'pointer',
+            }}
+          >
+            {etiqueta}
+          </button>
+        )
+      })}
+    </div>
+  )
 
   return (
     <div className="dashboard-cliente">
@@ -295,20 +391,34 @@ function DashboardCliente() {
 
           {!cargando && (
             <span className="dashboard-proximamente">
-              {incidencias.length}{' '}
-              {incidencias.length === 1
-                ? 'solicitud registrada'
-                : 'solicitudes registradas'}
+              {incidenciasFiltradas.length}{' '}
+              {incidenciasFiltradas.length === 1
+                ? 'solicitud mostrada'
+                : 'solicitudes mostradas'}
             </span>
           )}
         </div>
+
+        {!cargando && incidencias.length > 0 &&
+          renderBarraFiltros(
+            FILTROS_INCIDENCIAS,
+            filtroIncidencias,
+            setFiltroIncidencias,
+            'Filtrar incidencias por estado'
+          )}
+
+        {avisoIncidencia && (
+          <p className="dashboard-confirmacion" role="status">
+            {avisoIncidencia}
+          </p>
+        )}
 
         {cargando ? (
           <div className="dashboard-vacio">
             <h3>Cargando tu información...</h3>
             <p>Estamos consultando tus datos y solicitudes.</p>
           </div>
-        ) : errorIncidencias ? (
+        ) : errorIncidencias && incidencias.length === 0 ? (
           <div className="dashboard-vacio">
             <h3>No pudimos cargar tus incidencias</h3>
             <p>{errorIncidencias}</p>
@@ -335,45 +445,75 @@ function DashboardCliente() {
               Reportar mi primera incidencia
             </Link>
           </div>
-        ) : (
-          <div className="dashboard-lista-incidencias">
-            {incidencias.map((incidencia) => (
-              <article
-                className="dashboard-incidencia-item"
-                key={incidencia.id}
-              >
-                <div className="dashboard-incidencia-info">
-                  <h3>
-                    {incidencia.tipo_equipo ||
-                      'Equipo no especificado'}
-                  </h3>
-                  <p>
-                    {incidencia.categoria || 'Sin categoría'}
-                  </p>
-                  <p>{incidencia.descripcion}</p>
-                  <span className="dashboard-incidencia-fecha">
-                    Registrada el{' '}
-                    {formatearFecha(incidencia.creado_en)}
-                  </span>
-                </div>
-
-                <div className="dashboard-incidencia-acciones">
-                  <span
-                    className={`dashboard-incidencia-estado estado-${obtenerClaseEstado(incidencia.estado)}`}
-                  >
-                    {formatearEstado(incidencia.estado)}
-                  </span>
-
-                  <Link
-                    to={`/incidencias/${incidencia.id}`}
-                    className="dashboard-enlace"
-                  >
-                    Ver detalle →
-                  </Link>
-                </div>
-              </article>
-            ))}
+        ) : incidenciasFiltradas.length === 0 ? (
+          <div className="dashboard-vacio">
+            <h3>No hay incidencias con este filtro</h3>
+            <p>Prueba seleccionando otro estado para ver tus solicitudes.</p>
+            <button
+              type="button"
+              className="dashboard-boton-secundario"
+              onClick={() => setFiltroIncidencias('TODAS')}
+            >
+              Ver todas
+            </button>
           </div>
+        ) : (
+          <>
+            {errorIncidencias && (
+              <p style={{ color: '#b91c1c', marginBottom: '0.8rem' }}>
+                {errorIncidencias}
+              </p>
+            )}
+            <div className="dashboard-lista-incidencias">
+              {incidenciasFiltradas.map((incidencia) => (
+                <article
+                  className="dashboard-incidencia-item"
+                  key={incidencia.id}
+                >
+                  <div className="dashboard-incidencia-info">
+                    <h3>
+                      {incidencia.tipo_equipo ||
+                        'Equipo no especificado'}
+                    </h3>
+                    <p>
+                      {incidencia.categoria || 'Sin categoría'}
+                    </p>
+                    <p>{incidencia.descripcion}</p>
+                    <span className="dashboard-incidencia-fecha">
+                      Registrada el{' '}
+                      {formatearFecha(incidencia.creado_en)}
+                    </span>
+                  </div>
+
+                  <div className="dashboard-incidencia-acciones">
+                    <span
+                      className={`dashboard-incidencia-estado estado-${obtenerClaseEstado(incidencia.estado)}`}
+                    >
+                      {formatearEstado(incidencia.estado)}
+                    </span>
+
+                    <Link
+                      to={`/incidencias/${incidencia.id}`}
+                      className="dashboard-enlace"
+                    >
+                      Ver detalle →
+                    </Link>
+
+                    <button
+                      type="button"
+                      className="dashboard-boton-secundario"
+                      disabled={eliminandoIncidenciaId === incidencia.id}
+                      onClick={() => eliminarIncidencia(incidencia.id)}
+                    >
+                      {eliminandoIncidenciaId === incidencia.id
+                        ? 'Eliminando...'
+                        : 'Eliminar'}
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          </>
         )}
       </section>
       )}
@@ -389,13 +529,21 @@ function DashboardCliente() {
 
           {!cargandoReservas && !errorReservas && (
             <span className="dashboard-proximamente">
-              {reservas.length}{' '}
-              {reservas.length === 1
-                ? 'reserva registrada'
-                : 'reservas registradas'}
+              {reservasFiltradas.length}{' '}
+              {reservasFiltradas.length === 1
+                ? 'reserva mostrada'
+                : 'reservas mostradas'}
             </span>
           )}
         </div>
+
+        {!cargandoReservas && !errorReservas && reservas.length > 0 &&
+          renderBarraFiltros(
+            FILTROS_RESERVAS,
+            filtroReservas,
+            setFiltroReservas,
+            'Filtrar reservas por estado'
+          )}
 
         {cargandoReservas ? (
           <div className="dashboard-vacio">
@@ -426,9 +574,21 @@ function DashboardCliente() {
               Buscar técnicos
             </Link>
           </div>
+        ) : reservasFiltradas.length === 0 ? (
+          <div className="dashboard-vacio">
+            <h3>No hay reservas con este estado</h3>
+            <p>Cambia el filtro para revisar el resto de tus citas.</p>
+            <button
+              type="button"
+              className="dashboard-boton-secundario"
+              onClick={() => setFiltroReservas('TODAS')}
+            >
+              Ver todas
+            </button>
+          </div>
         ) : (
           <div className="dashboard-lista-incidencias">
-            {reservas.map((reserva) => (
+            {reservasFiltradas.map((reserva) => (
               <article
                 className="dashboard-incidencia-item"
                 key={reserva.id}
@@ -470,6 +630,16 @@ function DashboardCliente() {
                     {' - '}
                     S/ {reserva.precio_est_max}
                   </p>
+                  {reserva.precio_acordado != null && (
+                    <p>
+                      <strong>
+                        {reserva.estado === 'COTIZADA'
+                          ? 'Precio cotizado por el técnico:'
+                          : 'Precio acordado:'}
+                      </strong>{' '}
+                      S/ {Number(reserva.precio_acordado).toFixed(2)}
+                    </p>
+                  )}
                 </div>
 
                 <div className="dashboard-incidencia-acciones">
@@ -481,12 +651,23 @@ function DashboardCliente() {
                     {formatearEstado(reserva.estado)}
                   </span>
 
-                  <Link
-                    to={`/mis-reservas/${reserva.id}`}
-                    className="dashboard-enlace"
-                  >
-                    Ver detalle →
-                  </Link>
+                  {reserva.estado === 'COTIZADA' ? (
+                    <Link
+                      to={`/mis-reservas/${reserva.id}`}
+                      className="dashboard-boton-principal"
+                    >
+                      Revisar cotización y pagar →
+                    </Link>
+                  ) : (
+                    <Link
+                      to={`/mis-reservas/${reserva.id}`}
+                      className="dashboard-enlace"
+                    >
+                      {reserva.estado === 'COMPLETADA'
+                        ? (reserva.calificacion ? 'Ver informe y calificación →' : 'Ver informe y calificar →')
+                        : 'Ver detalle →'}
+                    </Link>
+                  )}
                 </div>
               </article>
             ))}

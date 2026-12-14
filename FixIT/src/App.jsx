@@ -18,6 +18,7 @@ import Help from './pages/Help'
 import RegistroTecnico from './pages/RegistroTecnico'
 import DashboardTecnico from './pages/DashboardTecnico'
 import DashboardAdmin from './pages/DashboardAdmin'
+import DetalleReserva from './pages/DetalleReserva'
 
 function MainLayout() {
   const location = useLocation()
@@ -50,6 +51,8 @@ function MainLayout() {
           <Route path="/dashboard-tecnico" element={<DashboardTecnico />} />
           <Route path="/dashboard-admin" element={<DashboardAdmin />} />
           <Route path="/admin" element={<DashboardAdmin />} />
+          <Route path="/mis-reservas/:id" element={<DetalleReserva />} />
+          <Route path="/detalle-reserva/:id" element={<DetalleReserva />} />
         </Routes>
       </main>
 

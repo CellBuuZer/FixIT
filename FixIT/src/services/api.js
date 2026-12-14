@@ -15,10 +15,10 @@ async function peticionApi(endpoint, opciones = {}) {
     headers,
   });
 
-  const resultado = await respuesta.json();
-
-  if (!respuesta.ok || (resultado.success === false && !resultado.ok)) {
-    throw new Error(resultado.message || 'Ocurrió un error en la solicitud.');
+  const resultado = await respuesta.json().catch(() => null);
+  if (!respuesta.ok || !resultado || resultado.ok === false || resultado.success === false) {
+    const mensaje = resultado?.message || 'El servidor no devolvió una respuesta válida.';
+    throw Object.assign(new Error(mensaje), { status: respuesta.status });
   }
 
   return resultado.data !== undefined ? resultado.data : resultado;
@@ -159,3 +159,9 @@ export const adminApi = {
   crearOpcion: (id, datos) => peticionApi(`/admin/triaje/preguntas/${encodeURIComponent(id)}/opciones`, { method: 'POST', body: JSON.stringify(datos) }),
   actualizarOpcion: (id, datos) => peticionApi(`/admin/triaje/opciones/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(datos) }),
 };
+export function calificarServicio(id, calificacion, comentario) {
+  return peticionApi(`/citas/${encodeURIComponent(id)}/calificar`, {
+    method: 'POST',
+    body: JSON.stringify({ calificacion, comentario }),
+  })
+}

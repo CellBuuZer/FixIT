@@ -29,7 +29,10 @@ function Navbar() {
                 setUsuario(resultado) // Ya viene limpio con la nueva api.js
             } catch (error) {
                 console.error('Error al cargar usuario en Navbar:', error)
-                localStorage.removeItem('fixit_token')
+                if (error.status === 401 && localStorage.getItem('fixit_token') === token) {
+                    localStorage.removeItem('fixit_token')
+                    localStorage.removeItem('fixit_user')
+                }
                 setUsuario(null)
             } finally {
                 setCargandoUsuario(false)
