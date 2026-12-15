@@ -42,6 +42,115 @@ router.get('/disponibilidad/:tecnicoId', async (req, res, next) => {
   }
 });
 
+// Obtener horarios semanales del técnico autenticado
+router.get('/mis-disponibilidad', authenticateToken, verificarTecnicoSolicitudes, async (req, res, next) => {
+  try {
+    const [horarios] = await pool.execute(
+      `SELECT id, dia_semana, hora_inicio, hora_fin
+       FROM reglas_disponibilidad
+       WHERE tecnico_id = ?
+       ORDER BY dia_semana, hora_inicio`,
+      [req.user.sub]
+    );
+
+    return res.json({
+      ok: true,
+      data: horarios
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Reemplazar horarios semanales del técnico autenticado
+router.put('/mis-disponibilidad', authenticateToken, verificarTecnicoSolicitudes, async (req, res, next) => {
+  const reglasInput = req.body?.reglas;
+  if (!Array.isArray(reglasInput)) {
+    return res.status(400).json({ ok: false, message: 'Debes enviar un arreglo de reglas de disponibilidad.' });
+  }
+
+  const aMinutos = (horaStr) => {
+    const match = /^([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/.exec(String(horaStr || '').trim());
+    if (!match) return null;
+    return Number(match[1]) * 60 + Number(match[2]);
+  };
+
+  const normalizarHoraSql = (horaStr) => {
+    const match = /^([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/.exec(String(horaStr || '').trim());
+    return match ? `${match[1]}:${match[2]}:00` : null;
+  };
+
+  const reglasValidadas = [];
+  const porDia = new Map();
+
+  for (const item of reglasInput) {
+    const dia = Number(item?.dia_semana);
+    if (!Number.isInteger(dia) || dia < 1 || dia > 7) {
+      return res.status(400).json({ ok: false, message: 'El día de la semana debe ser un número entre 1 y 7.' });
+    }
+
+    const inicioMin = aMinutos(item?.hora_inicio);
+    const finMin = aMinutos(item?.hora_fin);
+    const inicioSql = normalizarHoraSql(item?.hora_inicio);
+    const finSql = normalizarHoraSql(item?.hora_fin);
+
+    if (inicioMin === null || finMin === null || !inicioSql || !finSql) {
+      return res.status(400).json({ ok: false, message: 'Formato de hora inválido (usa HH:MM).' });
+    }
+
+    if (finMin <= inicioMin) {
+      return res.status(400).json({ ok: false, message: 'La hora de fin debe ser mayor que la hora de inicio.' });
+    }
+
+    if (!porDia.has(dia)) porDia.set(dia, []);
+    porDia.get(dia).push({ inicioMin, finMin });
+    reglasValidadas.push({ dia_semana: dia, hora_inicio: inicioSql, hora_fin: finSql });
+  }
+
+  for (const [dia, rangos] of porDia.entries()) {
+    rangos.sort((a, b) => a.inicioMin - b.inicioMin);
+    for (let i = 1; i < rangos.length; i++) {
+      if (rangos[i].inicioMin < rangos[i - 1].finMin) {
+        return res.status(400).json({
+          ok: false,
+          message: `Hay horarios superpuestos en el día ${dia}.`
+        });
+      }
+    }
+  }
+
+  let connection;
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+
+    await connection.execute(
+      `DELETE FROM reglas_disponibilidad WHERE tecnico_id = ?`,
+      [req.user.sub]
+    );
+
+    for (const regla of reglasValidadas) {
+      await connection.execute(
+        `INSERT INTO reglas_disponibilidad (id, tecnico_id, dia_semana, hora_inicio, hora_fin)
+         VALUES (?, ?, ?, ?, ?)`,
+        [randomUUID(), req.user.sub, regla.dia_semana, regla.hora_inicio, regla.hora_fin]
+      );
+    }
+
+    await connection.commit();
+    return res.json({
+      ok: true,
+      message: 'Disponibilidad horaria actualizada correctamente.',
+      data: reglasValidadas
+    });
+  } catch (error) {
+    if (connection) await connection.rollback().catch(() => {});
+    next(error);
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
 // Obtener modalidades disponibles para un técnico
 router.get('/modalidades/:tecnicoId', async (req, res, next) => {
   try {

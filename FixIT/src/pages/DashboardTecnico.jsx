@@ -13,6 +13,47 @@ const FORM_INICIAL = {
     avatar: null, avatarPreview: null
 }
 
+const DIAS_SEMANA = [
+    [1, 'Lunes'],
+    [2, 'Martes'],
+    [3, 'Miércoles'],
+    [4, 'Jueves'],
+    [5, 'Viernes'],
+    [6, 'Sábado'],
+    [7, 'Domingo']
+]
+
+function normalizarHoraInput(hora) {
+    if (!hora || typeof hora !== 'string') return '09:00'
+    return hora.slice(0, 5)
+}
+
+function construirEstadoDisponibilidad(reglas = []) {
+    const mapa = new Map()
+    for (const r of reglas) {
+        const dia = Number(r.dia_semana)
+        if (!mapa.has(dia)) mapa.set(dia, [])
+        mapa.get(dia).push({
+            hora_inicio: normalizarHoraInput(r.hora_inicio),
+            hora_fin: normalizarHoraInput(r.hora_fin)
+        })
+    }
+
+    const estado = {}
+    for (const [dia] of DIAS_SEMANA) {
+        const bloques = mapa.get(dia)
+        if (bloques && bloques.length > 0) {
+            estado[dia] = { activo: true, bloques }
+        } else {
+            estado[dia] = {
+                activo: false,
+                bloques: [{ hora_inicio: '09:00', hora_fin: '18:00' }]
+            }
+        }
+    }
+    return estado
+}
+
 async function peticionApi(endpoint, { body, headers: extraHeaders, signal, method = 'GET' } = {}) {
     const token = localStorage.getItem('fixit_token')
     const esFormData = body instanceof FormData
@@ -59,6 +100,11 @@ function DashboardTecnico() {
     const [cotizandoId, setCotizandoId] = useState(null)
     const [montoCotizacion, setMontoCotizacion] = useState('')
 
+    const [disponibilidad, setDisponibilidad] = useState(() => construirEstadoDisponibilidad([]))
+    const [guardandoDisponibilidad, setGuardandoDisponibilidad] = useState(false)
+    const [mensajeDisponibilidad, setMensajeDisponibilidad] = useState('')
+    const [errorDisponibilidad, setErrorDisponibilidad] = useState('')
+
     const [distritosDisponibles, setDistritosDisponibles] = useState([])
     const [distritosSeleccionados, setDistritosSeleccionados] = useState([])
     const [modalidadesDisponibles, setModalidadesDisponibles] = useState([])
@@ -72,6 +118,7 @@ function DashboardTecnico() {
     const [mensajeCert, setMensajeCert] = useState('')
 
     const pendientes = solicitudes.filter(s => s.estado === 'PENDIENTE').length
+    const diasActivosCount = DIAS_SEMANA.filter(([dia]) => disponibilidad[dia]?.activo).length
 
     const aplicarDatosPerfil = useCallback((data) => {
         setPerfil(data)
@@ -116,15 +163,19 @@ function DashboardTecnico() {
         let activo = true
         ;(async () => {
             try {
-                const [jsonPerfil, jsonDistritos, jsonModalidades] = await Promise.all([
+                const [jsonPerfil, jsonDistritos, jsonModalidades, jsonDisp] = await Promise.all([
                     peticionApi('/tecnicos/me'),
                     peticionApi('/distritos').catch(() => ({ data: [] })),
-                    peticionApi('/tecnicos/modalidades').catch(() => ({ data: [] }))
+                    peticionApi('/tecnicos/modalidades').catch(() => ({ data: [] })),
+                    peticionApi('/citas/mis-disponibilidad').catch(() => ({ data: [] }))
                 ])
                 if (!activo) return
                 aplicarDatosPerfil(jsonPerfil.data)
                 if (jsonDistritos.data) setDistritosDisponibles(jsonDistritos.data)
                 if (jsonModalidades.data) setModalidadesDisponibles(jsonModalidades.data)
+                if (Array.isArray(jsonDisp.data)) {
+                    setDisponibilidad(construirEstadoDisponibilidad(jsonDisp.data))
+                }
             } catch (err) {
                 if (activo) setError(err.message)
             } finally {
@@ -170,6 +221,112 @@ function DashboardTecnico() {
         const target = document.querySelector('.tech-main-content') || window
         target.scrollTo({ top: 0, behavior: 'smooth' })
     }, [mensajeExito, mensajePassword])
+
+    const toggleDiaDisponibilidad = (dia) => {
+        setMensajeDisponibilidad('')
+        setErrorDisponibilidad('')
+        setDisponibilidad(prev => ({
+            ...prev,
+            [dia]: {
+                ...prev[dia],
+                activo: !prev[dia].activo
+            }
+        }))
+    }
+
+    const cambiarHoraBloque = (dia, idx, campo, valor) => {
+        setMensajeDisponibilidad('')
+        setErrorDisponibilidad('')
+        setDisponibilidad(prev => {
+            const bloquesActuales = prev[dia]?.bloques || []
+            const nuevosBloques = bloquesActuales.map((b, i) => (
+                i === idx ? { ...b, [campo]: valor } : b
+            ))
+            return {
+                ...prev,
+                [dia]: { ...prev[dia], bloques: nuevosBloques }
+            }
+        })
+    }
+
+    const agregarBloqueDia = (dia) => {
+        setMensajeDisponibilidad('')
+        setErrorDisponibilidad('')
+        setDisponibilidad(prev => {
+            const bloquesActuales = prev[dia]?.bloques || []
+            return {
+                ...prev,
+                [dia]: {
+                    activo: true,
+                    bloques: [...bloquesActuales, { hora_inicio: '14:00', hora_fin: '18:00' }]
+                }
+            }
+        })
+    }
+
+    const quitarBloqueDia = (dia, idx) => {
+        setMensajeDisponibilidad('')
+        setErrorDisponibilidad('')
+        setDisponibilidad(prev => {
+            const bloquesActuales = prev[dia]?.bloques || []
+            if (bloquesActuales.length <= 1) {
+                return {
+                    ...prev,
+                    [dia]: { ...prev[dia], activo: false }
+                }
+            }
+            return {
+                ...prev,
+                [dia]: {
+                    ...prev[dia],
+                    bloques: bloquesActuales.filter((_, i) => i !== idx)
+                }
+            }
+        })
+    }
+
+    const handleGuardarDisponibilidad = async (e) => {
+        e.preventDefault()
+        if (guardandoDisponibilidad) return
+        setMensajeDisponibilidad('')
+        setErrorDisponibilidad('')
+
+        const reglasAEnviar = []
+        for (const [dia, nombreDia] of DIAS_SEMANA) {
+            const infoDia = disponibilidad[dia]
+            if (!infoDia?.activo) continue
+
+            for (const bloque of infoDia.bloques || []) {
+                if (!bloque.hora_inicio || !bloque.hora_fin || bloque.hora_fin <= bloque.hora_inicio) {
+                    setErrorDisponibilidad(`En ${nombreDia}, la hora de fin debe ser mayor que la de inicio.`)
+                    return
+                }
+                reglasAEnviar.push({
+                    dia_semana: dia,
+                    hora_inicio: `${bloque.hora_inicio}:00`,
+                    hora_fin: `${bloque.hora_fin}:00`
+                })
+            }
+        }
+
+        try {
+            setGuardandoDisponibilidad(true)
+            const json = await peticionApi('/citas/mis-disponibilidad', {
+                method: 'PUT',
+                body: JSON.stringify({ reglas: reglasAEnviar })
+            })
+            setDisponibilidad(construirEstadoDisponibilidad(json.data || reglasAEnviar))
+            setMensajeDisponibilidad(
+                reglasAEnviar.length > 0
+                    ? '¡Horarios guardados! Los clientes ya podrán elegir turnos en tus días configurados.'
+                    : 'Se guardó sin horarios activos. Recuerda activar al menos un día para recibir reservas.'
+            )
+        } catch (err) {
+            setErrorDisponibilidad(err.message || 'No se pudieron guardar los horarios.')
+        } finally {
+            setGuardandoDisponibilidad(false)
+        }
+    }
 
     function abrirCotizacion(solicitud) {
         setCotizandoId(solicitud.id)
@@ -361,6 +518,7 @@ function DashboardTecnico() {
                     {[
                         ['resumen', '📊 Mi Resumen'],
                         ['trabajos', '🛠️ Solicitudes'],
+                        ['disponibilidad', '🕒 Disponibilidad'],
                         ['documentos', '📁 Mis Certificados'],
                         ['perfil', '⚙️ Editar Perfil'],
                         ['seguridad', '🔒 Seguridad']
@@ -389,6 +547,14 @@ function DashboardTecnico() {
                                 <h3 className="banner-title">⚠️ Destaca en el catálogo</h3>
                                 <p className="banner-text">Tu cuenta está activa como <strong>Técnico Estándar</strong>. Sube tus certificados o antecedentes para obtener la insignia de <strong>Técnico Verificado</strong>.</p>
                                 <button className="btn-verify" onClick={() => setVistaActual('documentos')}>Subir Documentos</button>
+                            </div>
+                        )}
+
+                        {diasActivosCount === 0 && (
+                            <div className="verification-banner">
+                                <h3 className="banner-title">🕒 Configura tus horarios disponibles</h3>
+                                <p className="banner-text">Aún no tienes días u horas configuradas en tu agenda. Define tu disponibilidad para que los clientes puedan reservar turnos contigo.</p>
+                                <button className="btn-verify" onClick={() => setVistaActual('disponibilidad')}>Configurar Disponibilidad</button>
                             </div>
                         )}
 
@@ -495,6 +661,134 @@ function DashboardTecnico() {
                                 </div>
                             </div>
                         </div>
+                    </div>
+                )}
+
+                {vistaActual === 'disponibilidad' && (
+                    <div className="fade-in">
+                        <div className="ts-heading">
+                            <div>
+                                <h2>Disponibilidad horaria semanal</h2>
+                                <p>Define los días y rangos de horas en los que estás libre para recibir reservas de 60 minutos.</p>
+                            </div>
+                            <span className="ts-pill pendiente">{diasActivosCount} días activos</span>
+                        </div>
+
+                        {mensajeDisponibilidad && (
+                            <div className="alert-success" role="status">{mensajeDisponibilidad}</div>
+                        )}
+                        {errorDisponibilidad && (
+                            <div className="alert-warning" role="alert">{errorDisponibilidad}</div>
+                        )}
+
+                        <form onSubmit={handleGuardarDisponibilidad} className="tech-card">
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+                                {DIAS_SEMANA.map(([dia, nombreDia]) => {
+                                    const info = disponibilidad[dia] || {
+                                        activo: false,
+                                        bloques: [{ hora_inicio: '09:00', hora_fin: '18:00' }]
+                                    }
+
+                                    return (
+                                        <div
+                                            key={dia}
+                                            style={{
+                                                padding: '0.95rem 1.1rem',
+                                                borderRadius: '10px',
+                                                border: '1px solid #e5e7eb',
+                                                background: info.activo ? '#ffffff' : '#f9fafb',
+                                                display: 'flex',
+                                                flexDirection: 'column',
+                                                gap: '0.65rem'
+                                            }}
+                                        >
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                                                <label style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', cursor: 'pointer', fontWeight: '600', color: '#111827' }}>
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={info.activo}
+                                                        onChange={() => toggleDiaDisponibilidad(dia)}
+                                                    />
+                                                    <span>{nombreDia}</span>
+                                                </label>
+
+                                                {info.activo && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => agregarBloqueDia(dia)}
+                                                        style={{
+                                                            padding: '0.3rem 0.7rem',
+                                                            fontSize: '0.82rem',
+                                                            borderRadius: '6px',
+                                                            border: '1px solid #d1d5db',
+                                                            background: '#f3f4f6',
+                                                            color: '#1f2937',
+                                                            cursor: 'pointer',
+                                                            fontWeight: '600'
+                                                        }}
+                                                    >
+                                                        + Agregar rango
+                                                    </button>
+                                                )}
+                                            </div>
+
+                                            {info.activo ? (
+                                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                                                    {info.bloques.map((bloque, idx) => (
+                                                        <div key={idx} style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                                                            <span style={{ fontSize: '0.88rem', color: '#4b5563' }}>Desde:</span>
+                                                            <input
+                                                                type="time"
+                                                                value={bloque.hora_inicio}
+                                                                onChange={e => cambiarHoraBloque(dia, idx, 'hora_inicio', e.target.value)}
+                                                                className="form-input"
+                                                                style={{ width: 'auto', padding: '0.4rem 0.65rem' }}
+                                                                required
+                                                            />
+                                                            <span style={{ fontSize: '0.88rem', color: '#4b5563' }}>Hasta:</span>
+                                                            <input
+                                                                type="time"
+                                                                value={bloque.hora_fin}
+                                                                onChange={e => cambiarHoraBloque(dia, idx, 'hora_fin', e.target.value)}
+                                                                className="form-input"
+                                                                style={{ width: 'auto', padding: '0.4rem 0.65rem' }}
+                                                                required
+                                                            />
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => quitarBloqueDia(dia, idx)}
+                                                                style={{
+                                                                    padding: '0.35rem 0.65rem',
+                                                                    fontSize: '0.82rem',
+                                                                    borderRadius: '6px',
+                                                                    border: '1px solid #fca5a5',
+                                                                    background: '#fef2f2',
+                                                                    color: '#991b1b',
+                                                                    cursor: 'pointer'
+                                                                }}
+                                                            >
+                                                                Quitar
+                                                            </button>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            ) : (
+                                                <span style={{ fontSize: '0.86rem', color: '#6b7280' }}>No disponible este día</span>
+                                            )}
+                                        </div>
+                                    )
+                                })}
+                            </div>
+
+                            <button
+                                type="submit"
+                                className="btn-submit"
+                                style={{ marginTop: '1.5rem' }}
+                                disabled={guardandoDisponibilidad}
+                            >
+                                {guardandoDisponibilidad ? 'Guardando horarios...' : 'Guardar Disponibilidad'}
+                            </button>
+                        </form>
                     </div>
                 )}
 

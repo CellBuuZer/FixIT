@@ -26,7 +26,7 @@ const storage = multer.diskStorage({
 
 // Filtro para aceptar solo imágenes
 const fileFilter = (req, file, cb) => {
-  if (file.mimetype.startsWith('image/') && file.mimetype !== 'image/svg+xml') {
+  if (file.mimetype.startsWith('image/')) {
     cb(null, true);
   } else {
     cb(new Error('El archivo no es una imagen válida.'), false);
